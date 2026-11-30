@@ -14532,6 +14532,13 @@ class VideoBackend:
             del pipe
             clear_gpu_cache()
             raise RuntimeError("Video load was cancelled or superseded.")
+        # ROCm: patch embed as a matmul (cold MIOpen search fails at 16384+ patches). Install before placement
+        # so offload hooks wrap it; this loader never reaches the conventional path's call.
+        try:
+            from .diffusion_patch_embed import install_patch_embed_linear
+            install_patch_embed_linear(pipe, umem_target, logger = logger, rocm_only = True)
+        except Exception as exc:  # noqa: BLE001 - the stock Conv3d patch embed stays
+            logger.warning("video.patch_embed_linear: not installed: %s", exc)
         # Before placement: the dense pin must know about speed "off" to decline it.
         effective_speed = resolve_speed_mode(speed_mode, is_gguf = False, dense_default = SPEED_DEFAULT)
         h3_vae_speed = effective_speed
@@ -14906,6 +14913,11 @@ class VideoBackend:
                                 (denoiser_bytes + others_bytes) / 1e9,
                             )
 
+        if te_streamed == "stream_lazy":
+            from .video_minimax_h3_te import start_h3_te_prefetch
+            start_h3_te_prefetch(
+                getattr(pipe, "text_encoder", None), after = block_pinner, logger = logger
+            )
         # Speed layer applied here after offload (compile needs denoiser_pinned); not in load_pipeline.
         if effective_speed in (SPEED_DEFAULT, SPEED_MAX) and dense_compile_held:
             logger.info(
@@ -15777,6 +15789,14 @@ class VideoBackend:
                     draft_decode = draft_decode,
                     family = getattr(state.family, "name", None),
                 ) or video_batch.load_decline_reason(state)
+                if declined is None:
+                    declined = video_batch.auto_shape_decline(
+                        state.family,
+                        width = canvas_w,
+                        height = canvas_h,
+                        num_frames = run_num_frames,
+                        steps = steps,
+                    )
                 if declined is None:
                     declined = self._batch_engine_decline(state)
                 if declined is None and getattr(state, "cache_auto", False):
@@ -17667,6 +17687,7 @@ class VideoBackend:
                                 previewer.set_render_size(h, w) if previewer is not None else None
                             ),
                             fused_guidance = ltx25_fused,
+                            speed_mode = state.speed_mode,
                         )
 
                 started = time.monotonic()
