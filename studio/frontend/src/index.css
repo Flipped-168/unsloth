@@ -71,6 +71,38 @@
 }
 
 @layer components {
+	.context-row-label {
+		position: relative;
+		display: block;
+		padding-inline-start: calc(4 * var(--spacing));
+	}
+	summary.context-row-label {
+		list-style: none;
+	}
+	summary.context-row-label::-webkit-details-marker {
+		display: none;
+	}
+	.context-row-marker,
+	summary.context-row-label::before {
+		position: absolute;
+		inset-inline-start: 0;
+		inset-block-start: 0.5lh;
+		width: calc(2 * var(--spacing));
+		height: calc(2 * var(--spacing));
+		translate: 0 -50%;
+	}
+	summary.context-row-label::before {
+		content: "";
+		background-color: var(--muted-foreground);
+		clip-path: polygon(0 0, 100% 50%, 0 100%);
+	}
+	summary.context-row-label:dir(rtl)::before {
+		scale: -1 1;
+	}
+	details[open] > summary.context-row-label::before {
+		clip-path: polygon(0 0, 100% 0, 50% 100%);
+	}
+
 	/* kbd defaults to monospace; layered !important beats the code-font-size rule. */
 	.shortcut-kbd {
 		display: inline-flex;
@@ -8756,3 +8788,31 @@ html.dark[data-glass="liquid-3d"][data-glass-cpu] :is(.unsloth-composer-surface,
   --glass-glow: linear-gradient(rgb(255 255 255 / .06), rgb(255 255 255 / .016) 12px, transparent 26px), linear-gradient(to top, rgb(255 255 255 / .032), transparent 24px);
 }
 
+
+@keyframes prompt-enhance-breathe {
+	0%,
+	100% {
+		opacity: 1;
+	}
+	50% {
+		opacity: 0.45;
+	}
+}
+.unsloth-composer-input[data-enhancing] {
+	animation: prompt-enhance-breathe 1.4s ease-in-out infinite;
+	cursor: progress;
+}
+@media (prefers-reduced-motion: reduce) {
+	.unsloth-composer-input[data-enhancing] {
+		animation: none;
+		opacity: 0.6;
+	}
+}
+
+/* ListScrollbar draws the thumb; !important beats the global `* { scrollbar-width: thin }`. */
+.prompt-enhance-scroll {
+	scrollbar-width: none !important;
+}
+.prompt-enhance-scroll::-webkit-scrollbar {
+	display: none !important;
+}

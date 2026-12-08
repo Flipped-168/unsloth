@@ -8911,7 +8911,6 @@ class VideoBackend:
         # Read back per card, as it is recorded, so one card's failure does not divert another.
         selected_card = selected_card_identity(gpu_ordinal)
         torch_accelerator = _install_accelerator_for(target.backend)
-        # Windows ROCm: the mirror's Vulkan build carries the H3 patches, the upstream ROCm one does not.
         requested_accelerator = h3_install_accelerator(torch_accelerator, selected_card)
         # Rung back to the replaced ROCm build, skipped when the Windows ROCm skip policy or a recorded
         # ROCm failure on this card says so.
@@ -16445,6 +16444,8 @@ class VideoBackend:
                     draft_decode = draft_decode,
                     family = getattr(state.family, "name", None),
                 ) or video_batch.load_decline_reason(state)
+                if declined is None and first_pil is not None:
+                    declined = video_batch.first_frame_load_decline(state)
                 if declined is None:
                     declined = video_batch.auto_shape_decline(
                         state.family,
@@ -16469,7 +16470,7 @@ class VideoBackend:
                         fps = key_fps,
                         steps = key_steps,
                         guidance = key_guidance,
-                        guidance_2 = guidance_2,
+                        guidance_2 = video_batch.batch_guidance_2(state.family, guidance_2),
                         flow_shift = shift,
                         audio_flow_shift = audio_shift,
                         first_frame = first_pil is not None,
@@ -18336,12 +18337,19 @@ class VideoBackend:
                     steps = sum(stage_steps(steps, dev = ltx25_dev))
                     ltx25_recompile_limit()
 
+                    # A batch of image-to-video clips: each row's own start frame (video_batch.per_row_ltx25_conditions).
+                    ltx25_image = (
+                        [first_pil] + [rider.first_frame for rider in riders]
+                        if riders and first_pil is not None
+                        else first_pil
+                    )
+
                     def ltx25_render_call() -> Any:
                         return ltx25_render(
                             pipe,
                             kwargs,
                             dev = ltx25_dev,
-                            image = first_pil,
+                            image = ltx25_image,
                             upsampler = getattr(pipe, "_unsloth_ltx25_upsampler", None),
                             on_step = kwargs.get("callback_on_step_end"),
                             cancel = cancel,
