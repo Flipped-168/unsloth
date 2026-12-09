@@ -698,6 +698,8 @@ export const ar = {
     },
   },
   managedEngines: {
+    strataFullInstall: "يتطلب Strata التثبيت الكامل لـ Unsloth.",
+    useLlamaCpp: "استخدام llama.cpp",
     gpu: "وحدات GPU",
     gpuHelp: "اختر وحدات GPU التي تريد استخدامها.",
     parallelism: "وضع تعدد وحدات GPU",
@@ -929,8 +931,10 @@ export const ar = {
     compactUnsupported: "ضغط المحادثة يتطلب نموذج GGUF أو MLX يدعم الأدوات",
   },
   chatFiles: {
+    search: "البحث في أسماء الملفات أو الموجّهات",
+    otherFiles: "ملفات أخرى",
+    preview: "معاينة {name}",
     title: "الملفات في هذه المحادثة",
-    code: "مقتطفات التعليمات البرمجية",
     showInChat: "إظهار في المحادثة",
     download: "تنزيل {name}",
     saveFailed: "تعذّر حفظ {name}.",
@@ -1081,6 +1085,10 @@ export const ar = {
       audio: "الصوت",
       tasks: "المجدولة",
       translate: "الترجمة",
+      imagesDescription: "توليد الصور",
+      videoDescription: "توليد الفيديو",
+      audioDescription: "توليد الصوت",
+      exportDescription: "تصدير النماذج",
       trainChecking: "جارٍ التحقق من دعم هذا الجهاز للتدريب...",
       videoChecking: "جارٍ التحقق من دعم هذا الجهاز للفيديو...",
       more: "المزيد",
@@ -2596,6 +2604,8 @@ export const ar = {
           "يُنصح بالإصلاح: يحتوي هذا التثبيت على PyTorch {torch}، وهو أقدم من الإصدار المُدار {managedTorch} الذي تدعم عليه وحدات RTX من الفئة 50.",
         recommendedDriver:
           "PyTorch {torch} أقدم من الإصدار المُدار {managedTorch} الذي تدعم عليه وحدات RTX من الفئة 50، لكن برنامج تشغيل وحدة معالجة الرسومات هذا لا يدعم CUDA 13. حدّث برنامج التشغيل أولًا، ثم أصلح التثبيت.",
+        recommendedMpsTorch:
+          "يُنصح بالإصلاح: يعمل هذا الـ Mac بـ PyTorch {torch}، الذي لا يحتوي على نواة انتباه مدمجة لوحدة معالجة الرسومات من Apple. يرقّيه الإصلاح إلى {managedTorch}، ما يجعل الانتباه في الصور والفيديو أسرع بكثير.",
       },
       resetPreferences: {
         sectionTitle: "منطقة الخطر",
@@ -3451,6 +3461,7 @@ export const ar = {
         mcp: "MCP",
         skills: "المهارات",
         memory: "الذاكرة",
+        enhancePrompt: "تحسين الموجّه",
         savedPrompts: "الموجّهات المحفوظة",
         compareChat: "مقارنة المحادثات",
         exportChat: "تصدير المحادثة",
@@ -3968,6 +3979,10 @@ export const ar = {
       },
     },
     apiKeys: {
+      requestUsage: {
+        label: "الإبلاغ عن استخدام الرموز",
+        description: "يطلب من نقطة النهاية أعداد الرموز الدقيقة ليعرض شريط السياق الاستخدام الفعلي. أوقفه إذا رفضت نقطة النهاية الطلبات.",
+      },
       title: "API",
       description: "الوصول إلى Unsloth عبر واجهة API المتوافقة مع OpenAI.",
       readDocs: "قراءة وثائق API",
@@ -4160,7 +4175,7 @@ export const ar = {
       description: "الوثائق وملاحظات الإصدار والآراء ومعلومات النسخة.",
       studioVersion: "إصدار Unsloth",
       packageVersion: "إصدار الحزمة",
-      desktopAppVersion: "إصدار تطبيق سطح المكتب",
+      backendVersion: "إصدار الواجهة الخلفية",
       desktopAppVersionUnavailable: "غير متاح",
       llamaCppVersion: "إصدار llama.cpp",
       audioCppVersion: "إصدار audio.cpp",
@@ -4235,6 +4250,11 @@ export const ar = {
         repoCheckoutFallback:
           "إذا كانت لا تزال لديك نسخة المستودع، شغّل المثبّت المحلي منها:",
         restartAfterUpdate: "أعد تشغيل Unsloth بعد التحديث.",
+        dockerInstallDetected: "تم اكتشاف تثبيت Docker. شغّل هذه الأوامر على المضيف، لا داخل الحاوية.",
+        dockerUpdateInPlace: "حدّث في مكانه، مع استبدال <container> باسم الحاوية أو معرّفها. يُعاد تشغيل Unsloth تلقائيًا، ويبقى التحديث حتى تُحذف الحاوية:",
+        dockerUpdateCommand: "أمر تحديث Docker",
+        dockerPullThenRecreate: "للانتقال إلى أحدث صورة، اسحبها، ثم احذف الحاوية وشغّلها مجددًا بأمر docker run نفسه والمجلدات (volumes) نفسها. تحتفظ المجلدات ببيانات Unsloth:",
+        dockerPullCommand: "أمر docker pull",
         desktopReady: "تحديثات تطبيق سطح المكتب",
         desktopReadyDescription:
           "تحقق مما إذا كان يتوفر إصدار أحدث من تطبيق سطح المكتب.",
@@ -4244,7 +4264,7 @@ export const ar = {
         desktopAvailableDescription:
           "حدّث الآن، وسيُعاد تشغيل تطبيق سطح المكتب عند اكتمال التحديث.",
         desktopExternalServer:
-          "متصل بخادم Unsloth على المنفذ {port} لم يشغّله هذا التطبيق، مثل `unsloth studio` في نافذة طرفية. أوقفه من المكان الذي شُغّل منه، ثم أغلق التطبيق وأعد فتحه للتحديث.",
+          "متصل بخادم Unsloth على المنفذ {port} لم يشغّله هذا التطبيق، مثل `unsloth studio` في نافذة طرفية. يؤدي التحديث إلى إيقاف هذا الخادم أولًا.",
         desktopManualInstall:
           "افتح صفحة الإصدار لتثبيت أحدث حزمة لنظام Linux.",
         desktopCheckFailed: "تعذّر التحقق من وجود تحديثات",
@@ -4256,6 +4276,7 @@ export const ar = {
         retryCheck: "إعادة المحاولة",
         checking: "جارٍ التحقق...",
         updateNow: "التحديث الآن",
+        stopServerAndUpdate: "إيقاف الخادم والتحديث",
         openReleasePage: "فتح صفحة الإصدار",
         unknownInstall:
           "تعذّر اكتشاف طريقة تثبيت Unsloth. لعمليات تثبيت المثبّت أو PyPI، استخدم الأوامر أعلاه.",
@@ -5698,6 +5719,7 @@ export const ar = {
       filter: "تصفية",
       source: "المصدر",
       fileType: "نوع الملف",
+      unfiledOnly: "العناصر غير الموجودة في مجلد فقط",
       clearFilters: "مسح عوامل التصفية",
       workflow: "أُنشئ باستخدام",
       uploaded: "مرفوعة",
@@ -6020,6 +6042,14 @@ export const ar = {
     },
   },
   projectsPage: {
+    newFolder: "مجلد جديد",
+    newSubfolder: "مجلد فرعي جديد",
+    renameFolder: "إعادة تسمية المجلد",
+    deleteFolder: "حذف المجلد",
+    folderName: "اسم المجلد",
+    folderOptions: "خيارات المجلد",
+    moveToFolder: "نقل إلى مجلد",
+    removeFromFolder: "إزالة من المجلد",
     title: "المشاريع",
     search: "البحث في المشاريع",
     importExport: "استيراد / تصدير المشاريع",

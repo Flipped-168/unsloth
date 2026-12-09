@@ -761,6 +761,8 @@ export const vi = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata yêu cầu cài đặt đầy đủ Unsloth.",
+    useLlamaCpp: "Dùng llama.cpp",
     gpu: "GPU",
     gpuHelp: "Chọn GPU sẽ sử dụng.",
     parallelism: "Chế độ nhiều GPU",
@@ -1026,8 +1028,10 @@ export const vi = {
       "Cần mô hình GGUF hoặc MLX có hỗ trợ công cụ để thu gọn",
   },
   chatFiles: {
+    search: "Tìm trong tên tệp hoặc lời nhắc",
+    otherFiles: "Các tệp khác",
+    preview: "Xem trước {name}",
     title: "Tệp trong cuộc trò chuyện này",
-    code: "Đoạn mã",
     showInChat: "Hiển thị trong cuộc trò chuyện",
     download: "Tải xuống {name}",
     saveFailed: "Không thể lưu {name}.",
@@ -1182,6 +1186,10 @@ export const vi = {
       audio: "Âm thanh",
       tasks: "Đã lên lịch",
       translate: "Dịch",
+      imagesDescription: "Tạo hình ảnh",
+      videoDescription: "Tạo video",
+      audioDescription: "Tạo âm thanh",
+      exportDescription: "Xuất mô hình",
       trainChecking: "Đang kiểm tra khả năng hỗ trợ huấn luyện của máy này...",
       videoChecking: "Đang kiểm tra khả năng hỗ trợ video của máy này...",
       more: "Thêm",
@@ -2809,6 +2817,8 @@ export const vi = {
           "Nên sửa chữa: bản cài đặt này có PyTorch {torch}, cũ hơn {managedTorch} được quản lý mà GPU dòng RTX 50 được hỗ trợ.",
         recommendedDriver:
           "PyTorch {torch} cũ hơn {managedTorch} được quản lý mà GPU dòng RTX 50 được hỗ trợ, nhưng trình điều khiển GPU này không hỗ trợ CUDA 13. Hãy cập nhật trình điều khiển GPU trước, rồi sửa chữa bản cài đặt.",
+        recommendedMpsTorch:
+          "Nên sửa chữa: máy Mac này dùng PyTorch {torch}, không có nhân attention hợp nhất cho GPU Apple. Sửa chữa sẽ nâng cấp lên {managedTorch}, giúp attention cho ảnh và video nhanh hơn nhiều.",
       },
       resetPreferences: {
         sectionTitle: "Vùng nguy hiểm",
@@ -3695,6 +3705,7 @@ export const vi = {
         mcp: "MCP",
         skills: "Kỹ năng",
         memory: "Bộ nhớ",
+        enhancePrompt: "Cải thiện lời nhắc",
         savedPrompts: "Lời nhắc đã lưu",
         compareChat: "So sánh trò chuyện",
         exportChat: "Xuất cuộc trò chuyện",
@@ -4158,6 +4169,10 @@ export const vi = {
         "Truy cập Unsloth này từ các thiết bị khác của bạn, qua mạng cục bộ hoặc một URL công khai tạm thời.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Báo cáo mức dùng token",
+        description: "Yêu cầu endpoint trả về số token chính xác để thanh ngữ cảnh hiển thị mức dùng thực tế. Hãy tắt nếu endpoint từ chối yêu cầu.",
+      },
       title: "API",
       description: "Truy cập Unsloth qua API tương thích OpenAI và Anthropic.",
       readDocs: "Đọc tài liệu API",
@@ -4456,7 +4471,7 @@ export const vi = {
         "Tài liệu, ghi chú phát hành, phản hồi và thông tin bản dựng.",
       studioVersion: "Phiên bản Unsloth",
       packageVersion: "Phiên bản gói",
-      desktopAppVersion: "Phiên bản ứng dụng máy tính",
+      backendVersion: "Phiên bản backend",
       desktopAppVersionUnavailable: "Không khả dụng",
       llamaCppVersion: "Phiên bản llama.cpp",
       audioCppVersion: "Phiên bản audio.cpp",
@@ -4533,6 +4548,11 @@ export const vi = {
         repoCheckoutFallback:
           "Nếu bạn vẫn còn bản checkout của kho mã, hãy chạy trình cài đặt cục bộ từ đó:",
         restartAfterUpdate: "Khởi động lại Unsloth sau khi cập nhật.",
+        dockerInstallDetected: "Đã phát hiện cài đặt bằng Docker. Hãy chạy các lệnh này trên máy chủ, không phải bên trong container.",
+        dockerUpdateInPlace: "Cập nhật tại chỗ, thay <container> bằng tên hoặc ID của container. Unsloth tự khởi động lại, và bản cập nhật được giữ cho đến khi container bị xóa:",
+        dockerUpdateCommand: "Lệnh cập nhật Docker",
+        dockerPullThenRecreate: "Để chuyển sang image mới nhất, hãy pull image đó, sau đó xóa container và khởi động lại bằng cùng lệnh docker run và cùng các volume. Các volume giữ dữ liệu của Unsloth:",
+        dockerPullCommand: "Lệnh docker pull",
         desktopReady: "Cập nhật ứng dụng máy tính",
         desktopReadyDescription:
           "Kiểm tra xem có phiên bản ứng dụng máy tính mới hơn không.",
@@ -4542,7 +4562,7 @@ export const vi = {
         desktopAvailableDescription:
           "Cập nhật ngay, ứng dụng máy tính sẽ khởi động lại khi hoàn tất.",
         desktopExternalServer:
-          "Đang kết nối với một máy chủ Unsloth trên cổng {port} mà ứng dụng này không khởi động, ví dụ `unsloth studio` trong terminal. Hãy dừng máy chủ tại nơi đã khởi động nó, rồi thoát và mở lại ứng dụng để cập nhật.",
+          "Đang kết nối với một máy chủ Unsloth trên cổng {port} mà ứng dụng này không khởi động, ví dụ `unsloth studio` trong terminal. Việc cập nhật sẽ dừng máy chủ đó trước.",
         desktopManualInstall:
           "Mở trang phát hành để cài đặt gói Linux mới nhất.",
         desktopCheckFailed: "Không thể kiểm tra bản cập nhật",
@@ -4554,6 +4574,7 @@ export const vi = {
         retryCheck: "Thử lại",
         checking: "Đang kiểm tra...",
         updateNow: "Cập nhật ngay",
+        stopServerAndUpdate: "Dừng máy chủ và cập nhật",
         openReleasePage: "Mở trang phát hành",
         unknownInstall:
           "Không thể xác định cách Unsloth được cài đặt. Với bản cài đặt bằng trình cài đặt hoặc PyPI, hãy dùng các lệnh ở trên.",
@@ -6066,6 +6087,7 @@ export const vi = {
       filter: "Lọc",
       source: "Nguồn",
       fileType: "Loại tệp",
+      unfiledOnly: "Chỉ các mục ngoài thư mục",
       clearFilters: "Xóa bộ lọc",
       workflow: "Tạo bằng",
       uploaded: "Đã tải lên",
@@ -6413,6 +6435,14 @@ export const vi = {
     },
   },
   projectsPage: {
+    newFolder: "Thư mục mới",
+    newSubfolder: "Thư mục con mới",
+    renameFolder: "Đổi tên thư mục",
+    deleteFolder: "Xóa thư mục",
+    folderName: "Tên thư mục",
+    folderOptions: "Tùy chọn thư mục",
+    moveToFolder: "Chuyển vào thư mục",
+    removeFromFolder: "Xóa khỏi thư mục",
     title: "Dự án",
     search: "Tìm dự án",
     importExport: "Nhập / Xuất dự án",

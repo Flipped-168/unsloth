@@ -709,6 +709,8 @@ export const en = {
     title: "More engines",
     description: "Extra engines for GPUs (Beta). They may run models faster, especially for batched inference. Install here, then choose in model's run settings.",
     picker: "Inference engine",
+    strataFullInstall: "Strata requires the full install of Unsloth.",
+    useLlamaCpp: "Use llama.cpp",
     precision: "Precision",
     precisionAuto: "Model default",
     precisionHelp: "Model default preserves stored precision. Other options convert unquantized weights when loading.",
@@ -933,8 +935,10 @@ export const en = {
     compactUnsupported: "Compaction requires a GGUF or MLX model with tool support",
   },
   chatFiles: {
+    search: "Search filenames or prompts",
+    otherFiles: "Other files",
+    preview: "Preview {name}",
     title: "Files in this chat",
-    code: "Code snippets",
     showInChat: "Show in chat",
     download: "Download {name}",
     saveFailed: "Could not save {name}.",
@@ -1086,6 +1090,10 @@ export const en = {
       tasks: "Scheduled",
       translate: "Translate",
       // Hover text while the row spins, before this machine's capability is measured.
+      imagesDescription: "Generate images",
+      videoDescription: "Generate videos",
+      audioDescription: "Generate audio",
+      exportDescription: "Export models",
       trainChecking: "Checking this machine for training support...",
       videoChecking: "Checking this machine for video support...",
       more: "More",
@@ -2631,6 +2639,8 @@ export const en = {
           "Repair recommended: this install has PyTorch {torch}, older than the managed {managedTorch} that RTX 50-series GPUs are supported on.",
         recommendedDriver:
           "PyTorch {torch} is older than the managed {managedTorch} that RTX 50-series GPUs are supported on, but this GPU driver does not support CUDA 13. Update the GPU driver first, then repair the installation.",
+        recommendedMpsTorch:
+          "Repair recommended: this Mac has PyTorch {torch}, which has no fused Apple GPU attention kernel. Repair upgrades it to {managedTorch}, which makes image and video attention much faster.",
       },
       resetPreferences: {
         sectionTitle: "Danger zone",
@@ -3469,6 +3479,7 @@ export const en = {
         mcp: "MCP",
         skills: "Skills",
         memory: "Memory",
+        enhancePrompt: "Enhance prompt",
         savedPrompts: "Saved prompts",
         compareChat: "Compare chat",
         exportChat: "Export chat",
@@ -3900,6 +3911,10 @@ export const en = {
         "Reach this Unsloth from your other devices, over your local network or a temporary public URL.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Report token usage",
+        description: "Asks the endpoint for exact token counts so the context bar shows real usage. Turn this off if the endpoint rejects requests.",
+      },
       title: "API & Deploy",
       description: "Access Unsloth through an API compatible with OpenAI and Anthropic.",
       readDocs: "Read the API docs",
@@ -4176,7 +4191,7 @@ export const en = {
       description: "Docs, release notes, feedback, and build info.",
       studioVersion: "Unsloth Version",
       packageVersion: "Package Version",
-      desktopAppVersion: "Desktop App Version",
+      backendVersion: "Backend Version",
       desktopAppVersionUnavailable: "Unavailable",
       llamaCppVersion: "llama.cpp Version",
       audioCppVersion: "audio.cpp Version",
@@ -4251,6 +4266,14 @@ export const en = {
         repoCheckoutFallback:
           "If you still have the repo checkout, run the local installer from it:",
         restartAfterUpdate: "Restart Unsloth after updating.",
+        dockerInstallDetected:
+          "Docker install detected. Run these commands on the host, not inside the container.",
+        dockerUpdateInPlace:
+          "Update in place, with <container> replaced by the container's name or ID. Unsloth restarts by itself, and the update lasts until the container is removed:",
+        dockerUpdateCommand: "Docker update command",
+        dockerPullThenRecreate:
+          "To move to the newest image, pull it, then remove the container and start it again with the same docker run command and volumes. The volumes keep Unsloth's data:",
+        dockerPullCommand: "docker pull command",
         desktopReady: "Desktop app updates",
         desktopReadyDescription:
           "Check whether a newer desktop app version is available.",
@@ -4260,7 +4283,7 @@ export const en = {
         desktopAvailableDescription:
           "Update now and the desktop app will restart when it finishes.",
         desktopExternalServer:
-          "Connected to an Unsloth server on port {port} that this app did not start, such as `unsloth studio` in a terminal. Stop it where it was started, then quit and reopen the app to update.",
+          "Connected to an Unsloth server on port {port} that this app did not start, such as `unsloth studio` in a terminal. Updating stops that server first.",
         desktopManualInstall:
           "Open the release page to install the latest Linux package.",
         desktopCheckFailed: "Could not check for updates",
@@ -4273,6 +4296,7 @@ export const en = {
         retryCheck: "Try again",
         checking: "Checking...",
         updateNow: "Update now",
+        stopServerAndUpdate: "Stop server and update",
         openReleasePage: "Open release page",
         unknownInstall:
           "Could not detect how Unsloth was installed. For installer or PyPI installs, use the commands above.",
@@ -5734,6 +5758,7 @@ export const en = {
       filter: "Filter",
       source: "Source",
       fileType: "File type",
+      unfiledOnly: "Unfiled items only",
       clearFilters: "Clear filters",
       workflow: "Made with",
       uploaded: "Uploaded",
@@ -6102,6 +6127,14 @@ export const en = {
     pinChat: "Pin chat",
     unpinChat: "Unpin chat",
     chatOptions: "Chat options",
+    newFolder: "New folder",
+    newSubfolder: "New subfolder",
+    renameFolder: "Rename folder",
+    deleteFolder: "Delete folder",
+    folderName: "Folder name",
+    folderOptions: "Folder options",
+    moveToFolder: "Move to folder",
+    removeFromFolder: "Remove from folder",
     exportAllChats: "Export all chats…",
     archive: "Archive",
     renameChat: "Rename chat",

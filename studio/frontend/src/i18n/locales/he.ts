@@ -718,6 +718,8 @@ export const he = {
     },
   },
   managedEngines: {
+    strataFullInstall: "כדי להשתמש ב-Strata נדרשת התקנה מלאה של Unsloth.",
+    useLlamaCpp: "השתמש ב-llama.cpp",
     gpu: "GPUs",
     gpuHelp: "בחר באילו GPUs להשתמש.",
     parallelism: "מצב ריבוי GPU",
@@ -965,8 +967,10 @@ export const he = {
     compactUnsupported: "כיווץ שיחה דורש מודל GGUF או MLX עם תמיכה בכלים",
   },
   chatFiles: {
+    search: "חיפוש בשמות קבצים או בפרומפטים",
+    otherFiles: "קבצים אחרים",
+    preview: "תצוגה מקדימה של {name}",
     title: "קבצים בצ׳אט הזה",
-    code: "קטעי קוד",
     showInChat: "הצג בצ׳אט",
     download: "הורדת {name}",
     saveFailed: "לא ניתן היה לשמור את {name}.",
@@ -1116,6 +1120,10 @@ export const he = {
       audio: "אודיו",
       tasks: "מתוזמנות",
       translate: "תרגום",
+      imagesDescription: "יצירת תמונות",
+      videoDescription: "יצירת סרטונים",
+      audioDescription: "יצירת אודיו",
+      exportDescription: "ייצוא מודלים",
       trainChecking: "בודק תמיכה באימון במכשיר זה...",
       videoChecking: "בודק תמיכה בווידאו במכשיר זה...",
       more: "עוד",
@@ -2663,6 +2671,8 @@ export const he = {
           "מומלץ לתקן: בהתקנה זו PyTorch {torch}, ישן יותר מהגרסה המנוהלת {managedTorch} שבה נתמכים מעבדי RTX מסדרה 50.",
         recommendedDriver:
           "PyTorch {torch} ישן יותר מהגרסה המנוהלת {managedTorch} שבה נתמכים מעבדי RTX מסדרה 50, אבל מנהל ההתקן של ה-GPU הזה לא תומך ב-CUDA 13. עדכנו קודם את מנהל ההתקן של ה-GPU ואז תקנו את ההתקנה.",
+        recommendedMpsTorch:
+          "מומלץ לתקן: ב-Mac הזה מותקן PyTorch {torch}, שאין בו ליבת attention משולבת ל-GPU של Apple. התיקון משדרג אותו ל-{managedTorch}, וכך ה-attention בתמונות ובווידאו מהיר בהרבה.",
       },
       resetPreferences: {
         sectionTitle: "אזור סכנה",
@@ -3524,6 +3534,7 @@ export const he = {
         mcp: "MCP",
         skills: "מיומנויות",
         memory: "זיכרון",
+        enhancePrompt: "שיפור הפרומפט",
         savedPrompts: "פרומפטים שמורים",
         compareChat: "השוואת צ'אט",
         exportChat: "ייצוא צ'אט",
@@ -4042,6 +4053,10 @@ export const he = {
       },
     },
     apiKeys: {
+      requestUsage: {
+        label: "דיווח על שימוש בטוקנים",
+        description: "מבקש מנקודת הקצה ספירת טוקנים מדויקת כדי שסרגל ההקשר יציג את השימוש האמיתי. כבו אם נקודת הקצה דוחה בקשות.",
+      },
       title: "API",
       description: "גישה ל-Unsloth באמצעות ה-API התואם ל-OpenAI.",
       readDocs: "קרא את תיעוד ה-API",
@@ -4238,7 +4253,7 @@ export const he = {
       description: "תיעוד, הערות גרסה, משוב ופרטי Build.",
       studioVersion: "גרסת Unsloth",
       packageVersion: "גרסת חבילה",
-      desktopAppVersion: "גרסת אפליקציית Desktop",
+      backendVersion: "גרסת השרת",
       desktopAppVersionUnavailable: "לא זמין",
       llamaCppVersion: "גרסת llama.cpp",
       audioCppVersion: "גרסת audio.cpp",
@@ -4312,6 +4327,11 @@ export const he = {
         repoCheckoutFallback:
           "אם עותק המאגר עדיין ברשותך, הרץ מתוכו את תוכנית ההתקנה המקומית:",
         restartAfterUpdate: "הפעל מחדש את Unsloth לאחר העדכון.",
+        dockerInstallDetected: "זוהתה התקנת Docker. הריצו את הפקודות האלה במארח, לא בתוך הקונטיינר.",
+        dockerUpdateInPlace: "עדכון במקום, כאשר <container> מוחלף בשם או במזהה של הקונטיינר. Unsloth מופעל מחדש מעצמו, והעדכון נשמר עד שהקונטיינר נמחק:",
+        dockerUpdateCommand: "פקודת עדכון Docker",
+        dockerPullThenRecreate: "כדי לעבור לאימג' החדש ביותר, משכו אותו, ואז מחקו את הקונטיינר והפעילו אותו שוב עם אותה פקודת docker run ואותם volumes. ה-volumes שומרים את הנתונים של Unsloth:",
+        dockerPullCommand: "פקודת docker pull",
         desktopReady: "עדכוני אפליקציית שולחן עבודה",
         desktopReadyDescription:
           "בדוק האם קיימת גרסה חדשה יותר של אפליקציית שולחן העבודה.",
@@ -4321,7 +4341,7 @@ export const he = {
         desktopAvailableDescription:
           "עדכן כעת ואפליקציית שולחן העבודה תופעל מחדש בסיום.",
         desktopExternalServer:
-          "מחובר לשרת Unsloth בפורט {port} שהאפליקציה הזו לא הפעילה, כמו `unsloth studio` בטרמינל. עצור אותו במקום שבו הופעל, ואז צא מהאפליקציה ופתח אותה מחדש כדי לעדכן.",
+          "מחובר לשרת Unsloth בפורט {port} שהאפליקציה הזו לא הפעילה, כמו `unsloth studio` בטרמינל. העדכון יעצור קודם את השרת הזה.",
         desktopManualInstall:
           "פתח את דף השחרור כדי להתקין את חבילת ה-Linux העדכנית ביותר.",
         desktopCheckFailed: "לא ניתן לבדוק עדכונים",
@@ -4333,6 +4353,7 @@ export const he = {
         retryCheck: "נסה שוב",
         checking: "בודק...",
         updateNow: "עדכן כעת",
+        stopServerAndUpdate: "עצור את השרת ועדכן",
         openReleasePage: "פתח את דף הגרסה",
         unknownInstall:
           "לא ניתן לזהות כיצד Unsloth הותקן. עבור התקנות באמצעות Installer או PyPI, השתמש בפקודות למעלה.",
@@ -5780,6 +5801,7 @@ export const he = {
       filter: "סינון",
       source: "מקור",
       fileType: "סוג קובץ",
+      unfiledOnly: "רק פריטים שאינם בתיקייה",
       clearFilters: "נקה מסננים",
       workflow: "נוצר באמצעות",
       uploaded: "הועלו",
@@ -6110,6 +6132,14 @@ export const he = {
     },
   },
   projectsPage: {
+    newFolder: "תיקייה חדשה",
+    newSubfolder: "תת-תיקייה חדשה",
+    renameFolder: "שינוי שם התיקייה",
+    deleteFolder: "מחיקת התיקייה",
+    folderName: "שם התיקייה",
+    folderOptions: "אפשרויות תיקייה",
+    moveToFolder: "העברה לתיקייה",
+    removeFromFolder: "הסרה מהתיקייה",
     title: "פרויקטים",
     search: "חיפוש פרויקטים",
     importExport: "ייבוא / ייצוא פרויקטים",

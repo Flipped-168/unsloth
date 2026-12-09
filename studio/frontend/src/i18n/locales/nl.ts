@@ -764,6 +764,8 @@ export const nl = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata vereist een volledige installatie van Unsloth.",
+    useLlamaCpp: "llama.cpp gebruiken",
     gpu: "GPU's",
     gpuHelp: "Kies welke GPU's je wilt gebruiken.",
     parallelism: "Multi-GPU-modus",
@@ -1036,8 +1038,10 @@ export const nl = {
       "Comprimeren vereist een GGUF- of MLX-model met toolondersteuning",
   },
   chatFiles: {
+    search: "Zoeken in bestandsnamen of prompts",
+    otherFiles: "Overige bestanden",
+    preview: "Voorbeeld van {name} bekijken",
     title: "Bestanden in deze chat",
-    code: "Codefragmenten",
     showInChat: "Tonen in chat",
     download: "{name} downloaden",
     saveFailed: "Kan {name} niet opslaan.",
@@ -1194,6 +1198,10 @@ export const nl = {
       audio: "Audio",
       tasks: "Gepland",
       translate: "Vertalen",
+      imagesDescription: "Afbeeldingen genereren",
+      videoDescription: "Video's genereren",
+      audioDescription: "Audio genereren",
+      exportDescription: "Modellen exporteren",
       trainChecking:
         "Deze computer controleren op ondersteuning voor training...",
       videoChecking: "Deze computer controleren op ondersteuning voor video...",
@@ -2842,6 +2850,8 @@ export const nl = {
           "Reparatie aanbevolen: deze installatie heeft PyTorch {torch}, ouder dan de beheerde {managedTorch} waarop GPU's uit de RTX 50-serie worden ondersteund.",
         recommendedDriver:
           "PyTorch {torch} is ouder dan de beheerde {managedTorch} waarop GPU's uit de RTX 50-serie worden ondersteund, maar dit GPU-stuurprogramma ondersteunt CUDA 13 niet. Werk eerst het GPU-stuurprogramma bij en repareer daarna de installatie.",
+        recommendedMpsTorch:
+          "Reparatie aanbevolen: deze Mac heeft PyTorch {torch}, dat geen gefuseerde attention-kernel voor de Apple-GPU heeft. Repareren werkt het bij naar {managedTorch}, waardoor attention voor afbeeldingen en video veel sneller wordt.",
       },
       resetPreferences: {
         sectionTitle: "Gevarenzone",
@@ -3736,6 +3746,7 @@ export const nl = {
         mcp: "MCP",
         skills: "Skills",
         memory: "Geheugen",
+        enhancePrompt: "Prompt verbeteren",
         savedPrompts: "Opgeslagen prompts",
         compareChat: "Chat vergelijken",
         exportChat: "Chat exporteren",
@@ -4201,6 +4212,10 @@ export const nl = {
         "Bereik deze Unsloth vanaf je andere apparaten, via je lokale netwerk of een tijdelijke openbare URL.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Tokengebruik rapporteren",
+        description: "Vraagt het endpoint om exacte tokenaantallen, zodat de contextbalk het echte gebruik toont. Zet dit uit als het endpoint verzoeken weigert.",
+      },
       title: "API",
       description:
         "Toegang tot Unsloth via de met OpenAI en Anthropic compatibele API.",
@@ -4500,7 +4515,7 @@ export const nl = {
         "Documentatie, releaseopmerkingen, feedback en buildinformatie.",
       studioVersion: "Unsloth-versie",
       packageVersion: "Pakketversie",
-      desktopAppVersion: "Versie van desktop-app",
+      backendVersion: "Backendversie",
       desktopAppVersionUnavailable: "Niet beschikbaar",
       llamaCppVersion: "llama.cpp-versie",
       audioCppVersion: "audio.cpp-versie",
@@ -4578,6 +4593,11 @@ export const nl = {
         repoCheckoutFallback:
           "Als je de repository-checkout nog hebt, voer je daaruit het lokale installatieprogramma uit:",
         restartAfterUpdate: "Start Unsloth opnieuw na het bijwerken.",
+        dockerInstallDetected: "Docker-installatie gedetecteerd. Voer deze opdrachten uit op de host, niet in de container.",
+        dockerUpdateInPlace: "Ter plekke bijwerken, met <container> vervangen door de naam of ID van de container. Unsloth start vanzelf opnieuw, en de update blijft tot de container wordt verwijderd:",
+        dockerUpdateCommand: "Docker-updateopdracht",
+        dockerPullThenRecreate: "Om naar de nieuwste image te gaan: haal hem op, verwijder dan de container en start hem opnieuw met dezelfde docker run-opdracht en dezelfde volumes. De volumes bewaren de gegevens van Unsloth:",
+        dockerPullCommand: "docker pull-opdracht",
         desktopReady: "Updates van de desktop-app",
         desktopReadyDescription:
           "Controleren of er een nieuwere versie van de desktop-app beschikbaar is.",
@@ -4587,7 +4607,7 @@ export const nl = {
         desktopAvailableDescription:
           "Werk nu bij; de desktop-app start opnieuw wanneer dit klaar is.",
         desktopExternalServer:
-          "Verbonden met een Unsloth-server op poort {port} die deze app niet heeft gestart, zoals `unsloth studio` in een terminal. Stop hem waar hij is gestart, sluit dan de app af en open hem opnieuw om bij te werken.",
+          "Verbonden met een Unsloth-server op poort {port} die deze app niet heeft gestart, zoals `unsloth studio` in een terminal. Bijwerken stopt eerst die server.",
         desktopManualInstall:
           "Open de releasepagina om het nieuwste Linux-pakket te installeren.",
         desktopCheckFailed: "Kan niet controleren op updates",
@@ -4600,6 +4620,7 @@ export const nl = {
         retryCheck: "Opnieuw proberen",
         checking: "Controleren...",
         updateNow: "Nu bijwerken",
+        stopServerAndUpdate: "Server stoppen en bijwerken",
         openReleasePage: "Releasepagina openen",
         unknownInstall:
           "Kan niet detecteren hoe Unsloth is geïnstalleerd. Gebruik voor installaties via het installatieprogramma of PyPI de opdrachten hierboven.",
@@ -6122,6 +6143,7 @@ export const nl = {
       filter: "Filter",
       source: "Bron",
       fileType: "Bestandstype",
+      unfiledOnly: "Alleen items zonder map",
       clearFilters: "Filters wissen",
       workflow: "Gemaakt met",
       uploaded: "Geüpload",
@@ -6468,6 +6490,14 @@ export const nl = {
     },
   },
   projectsPage: {
+    newFolder: "Nieuwe map",
+    newSubfolder: "Nieuwe submap",
+    renameFolder: "Map hernoemen",
+    deleteFolder: "Map verwijderen",
+    folderName: "Mapnaam",
+    folderOptions: "Mapopties",
+    moveToFolder: "Naar map verplaatsen",
+    removeFromFolder: "Uit map verwijderen",
     title: "Projecten",
     search: "Projecten zoeken",
     importExport: "Projecten importeren / exporteren",

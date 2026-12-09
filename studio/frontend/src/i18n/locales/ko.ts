@@ -698,6 +698,8 @@ export const ko = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata를 사용하려면 Unsloth를 전체 설치해야 합니다.",
+    useLlamaCpp: "llama.cpp 사용",
     gpu: "GPU",
     gpuHelp: "사용할 GPU를 선택하세요.",
     parallelism: "멀티 GPU 모드",
@@ -928,8 +930,10 @@ export const ko = {
     compactUnsupported: "대화 압축에는 도구를 지원하는 GGUF 또는 MLX 모델이 필요합니다",
   },
   chatFiles: {
+    search: "파일 이름 또는 프롬프트 검색",
+    otherFiles: "기타 파일",
+    preview: "{name} 미리보기",
     title: "이 채팅의 파일",
-    code: "코드 스니펫",
     showInChat: "채팅에서 보기",
     download: "{name} 다운로드",
     saveFailed: "{name}을(를) 저장할 수 없습니다.",
@@ -1080,6 +1084,10 @@ export const ko = {
       audio: "오디오",
       tasks: "예약됨",
       translate: "번역",
+      imagesDescription: "이미지 생성",
+      videoDescription: "동영상 생성",
+      audioDescription: "오디오 생성",
+      exportDescription: "모델 내보내기",
       trainChecking: "이 컴퓨터의 학습 지원 여부를 확인하는 중...",
       videoChecking: "이 컴퓨터의 비디오 지원 여부를 확인하는 중...",
       more: "더 보기",
@@ -2576,6 +2584,8 @@ export const ko = {
           "복구 권장: 이 설치의 PyTorch {torch}는 RTX 50 시리즈 GPU가 지원되는 관리형 {managedTorch}보다 오래되었습니다.",
         recommendedDriver:
           "PyTorch {torch}는 RTX 50 시리즈 GPU가 지원되는 관리형 {managedTorch}보다 오래되었지만, 이 GPU 드라이버는 CUDA 13을 지원하지 않습니다. 먼저 GPU 드라이버를 업데이트한 다음 설치를 복구하세요.",
+        recommendedMpsTorch:
+          "복구 권장: 이 Mac의 PyTorch {torch}에는 Apple GPU용 융합 어텐션 커널이 없습니다. 복구하면 {managedTorch}(으)로 업그레이드되어 이미지와 동영상 어텐션이 훨씬 빨라집니다.",
       },
       resetPreferences: {
         sectionTitle: "위험 구역",
@@ -3430,6 +3440,7 @@ export const ko = {
         mcp: "MCP",
         skills: "스킬",
         memory: "메모리",
+        enhancePrompt: "프롬프트 개선",
         savedPrompts: "저장된 프롬프트",
         compareChat: "채팅 비교",
         exportChat: "채팅 내보내기",
@@ -3941,6 +3952,10 @@ export const ko = {
       },
     },
     apiKeys: {
+      requestUsage: {
+        label: "토큰 사용량 보고",
+        description: "엔드포인트에 정확한 토큰 수를 요청해 컨텍스트 바에 실제 사용량을 표시합니다. 엔드포인트가 요청을 거부하면 끄세요.",
+      },
       title: "API",
       description: "OpenAI 호환 API를 통해 Unsloth에 접근합니다.",
       readDocs: "API 문서 읽기",
@@ -4133,7 +4148,7 @@ export const ko = {
       description: "문서, 릴리스 노트, 피드백 및 빌드 정보입니다.",
       studioVersion: "Unsloth 버전",
       packageVersion: "패키지 버전",
-      desktopAppVersion: "데스크톱 앱 버전",
+      backendVersion: "백엔드 버전",
       desktopAppVersionUnavailable: "확인할 수 없음",
       llamaCppVersion: "llama.cpp 버전",
       audioCppVersion: "audio.cpp 버전",
@@ -4208,6 +4223,11 @@ export const ko = {
         repoCheckoutFallback:
           "저장소 체크아웃이 아직 있다면 거기에서 로컬 설치 프로그램을 실행하세요:",
         restartAfterUpdate: "업데이트 후 Unsloth를 다시 시작하세요.",
+        dockerInstallDetected: "Docker 설치가 감지되었습니다. 이 명령은 컨테이너 안이 아니라 호스트에서 실행하세요.",
+        dockerUpdateInPlace: "제자리에서 업데이트합니다. <container>는 컨테이너 이름이나 ID로 바꾸세요. Unsloth는 스스로 다시 시작되며, 업데이트는 컨테이너를 삭제할 때까지 유지됩니다:",
+        dockerUpdateCommand: "Docker 업데이트 명령",
+        dockerPullThenRecreate: "최신 이미지로 옮기려면 이미지를 pull한 다음 컨테이너를 삭제하고 같은 docker run 명령과 같은 볼륨으로 다시 시작하세요. 볼륨에 Unsloth 데이터가 남아 있습니다:",
+        dockerPullCommand: "docker pull 명령",
         desktopReady: "데스크톱 앱 업데이트",
         desktopReadyDescription:
           "새로운 데스크톱 앱 버전이 있는지 확인합니다.",
@@ -4217,7 +4237,7 @@ export const ko = {
         desktopAvailableDescription:
           "지금 업데이트하면 완료 후 데스크톱 앱이 다시 시작됩니다.",
         desktopExternalServer:
-          "이 앱이 시작하지 않은 포트 {port}의 Unsloth 서버(예: 터미널의 `unsloth studio`)에 연결되어 있습니다. 서버를 시작한 곳에서 중지한 다음 앱을 종료하고 다시 열어 업데이트하세요.",
+          "이 앱이 시작하지 않은 포트 {port}의 Unsloth 서버(예: 터미널의 `unsloth studio`)에 연결되어 있습니다. 업데이트하면 먼저 이 서버를 중지합니다.",
         desktopManualInstall:
           "릴리스 페이지를 열어 최신 Linux 패키지를 설치하세요.",
         desktopCheckFailed: "업데이트를 확인하지 못했습니다",
@@ -4230,6 +4250,7 @@ export const ko = {
         retryCheck: "다시 시도",
         checking: "확인 중...",
         updateNow: "지금 업데이트",
+        stopServerAndUpdate: "서버 중지 후 업데이트",
         openReleasePage: "릴리스 페이지 열기",
         unknownInstall:
           "Unsloth 설치 방식을 감지할 수 없습니다. 설치 프로그램 또는 PyPI 설치의 경우 위 명령을 사용하세요.",
@@ -5670,6 +5691,7 @@ export const ko = {
       filter: "필터",
       source: "출처",
       fileType: "파일 형식",
+      unfiledOnly: "폴더에 없는 항목만",
       clearFilters: "필터 지우기",
       workflow: "만든 곳",
       uploaded: "업로드됨",
@@ -5992,6 +6014,14 @@ export const ko = {
     },
   },
   projectsPage: {
+    newFolder: "새 폴더",
+    newSubfolder: "새 하위 폴더",
+    renameFolder: "폴더 이름 바꾸기",
+    deleteFolder: "폴더 삭제",
+    folderName: "폴더 이름",
+    folderOptions: "폴더 옵션",
+    moveToFolder: "폴더로 이동",
+    removeFromFolder: "폴더에서 제거",
     title: "프로젝트",
     search: "프로젝트 검색",
     importExport: "프로젝트 가져오기 / 내보내기",

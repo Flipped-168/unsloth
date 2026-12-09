@@ -724,6 +724,8 @@ export const sv = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata kräver en fullständig installation av Unsloth.",
+    useLlamaCpp: "Använd llama.cpp",
     gpu: "GPU:er",
     gpuHelp: "Välj vilka GPU:er som ska användas.",
     parallelism: "Multi-GPU-läge",
@@ -982,8 +984,10 @@ export const sv = {
     compactUnsupported: "Komprimering kräver en GGUF- eller MLX-modell med verktygsstöd",
   },
   chatFiles: {
+    search: "Sök i filnamn eller uppmaningar",
+    otherFiles: "Övriga filer",
+    preview: "Förhandsgranska {name}",
     title: "Filer i den här chatten",
-    code: "Kodavsnitt",
     showInChat: "Visa i chatten",
     download: "Ladda ned {name}",
     saveFailed: "Det gick inte att spara {name}.",
@@ -1135,6 +1139,10 @@ export const sv = {
       audio: "Ljud",
       tasks: "Schemalagt",
       translate: "Översätt",
+      imagesDescription: "Generera bilder",
+      videoDescription: "Generera videor",
+      audioDescription: "Generera ljud",
+      exportDescription: "Exportera modeller",
       trainChecking: "Kontrollerar om denna dator stöder träning …",
       videoChecking: "Kontrollerar om denna dator stöder video …",
       more: "Mer",
@@ -2742,6 +2750,8 @@ export const sv = {
           "Reparation rekommenderas: den här installationen har PyTorch {torch}, äldre än den hanterade {managedTorch} som GPU:er i RTX 50-serien stöds på.",
         recommendedDriver:
           "PyTorch {torch} är äldre än den hanterade {managedTorch} som GPU:er i RTX 50-serien stöds på, men den här GPU-drivrutinen stöder inte CUDA 13. Uppdatera GPU-drivrutinen först och reparera sedan installationen.",
+        recommendedMpsTorch:
+          "Reparation rekommenderas: den här Macen har PyTorch {torch}, som saknar en sammanslagen attention-kärna för Apples GPU. Reparationen uppgraderar till {managedTorch}, vilket gör attention för bild och video mycket snabbare.",
       },
       resetPreferences: {
         sectionTitle: "Riskzon",
@@ -3613,6 +3623,7 @@ export const sv = {
         mcp: "MCP",
         skills: "Färdigheter",
         memory: "Minne",
+        enhancePrompt: "Förbättra uppmaning",
         savedPrompts: "Sparade uppmaningar",
         compareChat: "Jämför chatt",
         exportChat: "Exportera chatt",
@@ -4148,6 +4159,10 @@ export const sv = {
       },
     },
     apiKeys: {
+      requestUsage: {
+        label: "Rapportera tokenanvändning",
+        description: "Ber slutpunkten om exakta tokenantal så att kontextfältet visar verklig användning. Stäng av om slutpunkten avvisar förfrågningar.",
+      },
       title: "API",
       description: "Anslut till Unsloth via det OpenAI-kompatibla API:et.",
       readDocs: "Läs API-dokumentationen",
@@ -4348,7 +4363,7 @@ export const sv = {
         "Dokumentation, versionsnyheter, återkoppling och bygginformation.",
       studioVersion: "Unsloth-version",
       packageVersion: "Paketversion",
-      desktopAppVersion: "Skrivbordsappens version",
+      backendVersion: "Backendversion",
       desktopAppVersionUnavailable: "Inte tillgänglig",
       llamaCppVersion: "llama.cpp-version",
       audioCppVersion: "audio.cpp-version",
@@ -4423,6 +4438,11 @@ export const sv = {
         repoCheckoutFallback:
           "Om du fortfarande har arkivets checkout kör du det lokala installationsprogrammet därifrån:",
         restartAfterUpdate: "Starta om Unsloth efter uppdateringen.",
+        dockerInstallDetected: "Docker-installation upptäckt. Kör de här kommandona på värden, inte i containern.",
+        dockerUpdateInPlace: "Uppdatera på plats, med <container> ersatt av containerns namn eller ID. Unsloth startar om av sig själv, och uppdateringen finns kvar tills containern tas bort:",
+        dockerUpdateCommand: "Docker-uppdateringskommando",
+        dockerPullThenRecreate: "För att byta till den senaste imagen, hämta den, ta sedan bort containern och starta den igen med samma docker run-kommando och samma volymer. Volymerna behåller Unsloths data:",
+        dockerPullCommand: "docker pull-kommando",
         desktopReady: "Uppdateringar för skrivbordsappen",
         desktopReadyDescription:
           "Kontrollera om en nyare version av skrivbordsappen är tillgänglig.",
@@ -4432,7 +4452,7 @@ export const sv = {
         desktopAvailableDescription:
           "Uppdatera nu så startar skrivbordsappen om när den är klar.",
         desktopExternalServer:
-          "Ansluten till en Unsloth-server på port {port} som den här appen inte har startat, till exempel `unsloth studio` i en terminal. Stoppa den där den startades, avsluta sedan appen och öppna den igen för att uppdatera.",
+          "Ansluten till en Unsloth-server på port {port} som den här appen inte har startat, till exempel `unsloth studio` i en terminal. Uppdateringen stoppar först den servern.",
         desktopManualInstall:
           "Öppna utgåvesidan för att installera det senaste Linux-paketet.",
         desktopCheckFailed: "Det gick inte att kontrollera uppdateringar",
@@ -4446,6 +4466,7 @@ export const sv = {
         retryCheck: "Försök igen",
         checking: "Kontrollerar ...",
         updateNow: "Uppdatera nu",
+        stopServerAndUpdate: "Stoppa servern och uppdatera",
         openReleasePage: "Öppna utgåvesida",
         unknownInstall:
           "Det gick inte att identifiera hur Unsloth installerades. För installationer via installationsprogram eller PyPI använder du kommandona ovan.",
@@ -5930,6 +5951,7 @@ export const sv = {
       filter: "Filtrera",
       source: "Källa",
       fileType: "Filtyp",
+      unfiledOnly: "Endast objekt utan mapp",
       clearFilters: "Rensa filter",
       workflow: "Skapad med",
       uploaded: "Uppladdade",
@@ -6264,6 +6286,14 @@ export const sv = {
     },
   },
   projectsPage: {
+    newFolder: "Ny mapp",
+    newSubfolder: "Ny undermapp",
+    renameFolder: "Byt namn på mapp",
+    deleteFolder: "Ta bort mapp",
+    folderName: "Mappnamn",
+    folderOptions: "Mappalternativ",
+    moveToFolder: "Flytta till mapp",
+    removeFromFolder: "Ta bort från mapp",
     title: "Projekt",
     search: "Sök projekt",
     importExport: "Importera / exportera projekt",
