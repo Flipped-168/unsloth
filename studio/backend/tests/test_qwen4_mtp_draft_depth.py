@@ -165,10 +165,13 @@ def _launched_and_priced(
     model_id,
     header_names = (),
     n_ctx = 8192,
+    amd_apu = False,
     **load_kwargs,
 ):
     """The launched --spec-draft-n-max (last wins) and the MTP reserve the fit was asked to hold back."""
     backend, gguf = _qwen4_reserve_backend(tmp_path, header_names)
+    # The placement harness pins a non-APU host on the instance.
+    backend._amd_apu_wants_unified_memory = lambda *_a, **_kw: amd_apu
     launched = {}
     import test_llama_cpp_placement as placement
 
@@ -207,9 +210,14 @@ def _priced_at(
     model_id,
     n,
     n_ctx = 8192,
+    amd_apu = False,
 ):
     depth, charged = _launched_and_priced(
-        tmp_path / f"pin{n}_{n_ctx}", model_id, n_ctx = n_ctx, spec_draft_n_max = n
+        tmp_path / f"pin{n}_{n_ctx}",
+        model_id,
+        n_ctx = n_ctx,
+        amd_apu = amd_apu,
+        spec_draft_n_max = n,
     )
     assert depth == n
     return charged
@@ -464,12 +472,48 @@ def _draft_on(monkeypatch, family):
     )
 
 
+def _vulkan_row(
+    name,
+    *,
+    igpu = True,
+    known = True,
+):
+    return {
+        "index": 0,
+        "free_mib": 1,
+        "total_mib": 1,
+        "is_igpu": igpu,
+        "name": name,
+        "type_known": known,
+    }
+
+
+STRIX_VK = _vulkan_row("Radeon 8060S Graphics (RADV GFX1151)")
+
+
+def _vulkan_rows(monkeypatch, *rows):
+    rows = [dict(r, index = i) for i, r in enumerate(rows)]
+    monkeypatch.setattr(
+        lc.LlamaCppBackend, "_run_vulkan_probe", staticmethod(lambda binary = None: rows)
+    )
+
+
+def _amd_apu(monkeypatch, present):
+    monkeypatch.setattr(
+        lc.LlamaCppBackend,
+        "_amd_apu_wants_unified_memory",
+        staticmethod(lambda gpu_indices = None: present),
+    )
+
+
 @pytest.fixture(autouse = True)
 def _fresh_head_cache(monkeypatch):
     monkeypatch.delenv(lc._QWEN4_MTP_NEW_HEAD_ENV, raising = False)
     monkeypatch.setenv(lc._QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV, str(NEW_N))
-    # A discrete CUDA card unless a test names another GPU family.
+    # A discrete CUDA card unless a test names another GPU family, and no AMD APU whatever the host has.
     _draft_on(monkeypatch, "cuda")
+    _amd_apu(monkeypatch, False)
+    _vulkan_rows(monkeypatch)
     cached = lc._qwen4_mtp_head_sha256
     cached.cache_clear()
     yield
@@ -542,8 +586,8 @@ def test_the_detection_follows_a_rewritten_file(tmp_path):
     assert lc._qwen4_mtp_head_updated(path)
 
 
-def test_the_new_head_drafts_two_unless_opted_in(monkeypatch):
-    assert lc._QWEN4_NEW_HEAD_MTP_DRAFT_N_MAX == 2
+def test_the_new_head_drafts_three_on_gpu_unless_opted_out(monkeypatch):
+    assert lc._QWEN4_NEW_HEAD_MTP_DRAFT_N_MAX == 3
     assert lc._QWEN4_NEW_HEAD_SHORT_CTX_MAX == 8192
     assert lc._QWEN4_NEW_HEAD_SHORT_CTX_DRAFT_N_MAX == 3
     for raw in (None, "", "0", "-1", "three", "2.5"):
@@ -551,10 +595,10 @@ def test_the_new_head_drafts_two_unless_opted_in(monkeypatch):
             monkeypatch.delenv(lc._QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV, raising = False)
         else:
             monkeypatch.setenv(lc._QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV, raw)
-        assert lc._qwen4_new_head_draft_n_max() == 2, raw
-        assert lc._mtp_default_draft_n_max(True, (Q4,), new_head = True) == 2, raw
+        assert lc._qwen4_new_head_draft_n_max() == 3, raw
+        assert lc._mtp_default_draft_n_max(True, (Q4,), new_head = True) == 3, raw
         assert lc._mtp_default_draft_n_max(False, (Q4,), new_head = True) == 2, raw
-        for ctx, n in ((1, 3), (4096, 3), (8192, 3), (8193, 2), (16384, 2), (262144, 2), (0, 2)):
+        for ctx, n in ((1, 3), (4096, 3), (8192, 3), (8193, 3), (16384, 3), (262144, 3), (0, 3)):
             got = lc._mtp_default_draft_n_max(True, (Q4,), new_head = True, planned_ctx = ctx)
             assert got == n, (raw, ctx)
         assert lc._mtp_default_draft_n_max(False, (Q4,), new_head = True, planned_ctx = 4096) == 2
@@ -690,8 +734,8 @@ def test_resident_qwen4_launch_and_pricing_follow_the_head(
     [
         (lc._QWEN4_NEW_MTP_HEAD_SHA256, 8192, 3),
         (lc._QWEN4_NEW_MTP_HEAD_SHA256, 4096, 3),
-        (lc._QWEN4_NEW_MTP_HEAD_SHA256, 8448, 2),
-        (lc._QWEN4_NEW_MTP_HEAD_SHA256, 32768, 2),
+        (lc._QWEN4_NEW_MTP_HEAD_SHA256, 8448, 3),
+        (lc._QWEN4_NEW_MTP_HEAD_SHA256, 32768, 3),
         (_OLD_SHA, 8192, 2),
         (_OLD_SHA, 32768, 2),
     ],
@@ -723,7 +767,7 @@ def test_the_depth_env_overrides_a_short_planned_context(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("gpu_count", [1, 0])
-def test_memory_estimate_prices_two_for_the_new_head_by_default(monkeypatch, gpu_count):
+def test_memory_estimate_prices_the_new_head_default(monkeypatch, gpu_count):
     monkeypatch.delenv(lc._QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV, raising = False)
     monkeypatch.setattr(
         ri.LlamaCppBackend, "_effective_gpu_count", classmethod(lambda cls: gpu_count)
@@ -732,8 +776,8 @@ def test_memory_estimate_prices_two_for_the_new_head_by_default(monkeypatch, gpu
     est = lambda **kw: ri._estimate_draft_n_max(
         config, "/tmp/m.gguf", requested = None, extras = [], model_names = (Q4,), **kw
     )
-    assert est(new_head = True) == 2
-    assert est(new_head = True, planned_ctx = 32768) == 2
+    assert est(new_head = True) == (3 if gpu_count else 2)
+    assert est(new_head = True, planned_ctx = 32768) == (3 if gpu_count else 2)
     assert est(new_head = True, planned_ctx = 8192) == (3 if gpu_count else 2)
     assert est(new_head = False, planned_ctx = 8192) == 2
 
@@ -947,6 +991,74 @@ def test_only_discrete_cuda_and_rocm_draft_deeper_with_the_new_head(
         binary = "/fake/llama-server",
     )
     assert _depth(flags) == expected
+
+
+def _new_head_depth(tmp_path, monkeypatch):
+    gguf = _head_gguf(tmp_path / "Qwen4-test.gguf")
+    backend = _flags_backend(monkeypatch)
+    backend._architecture = "qwen4exp"
+    backend._nextn_predict_layers = 1
+    flags = backend._build_speculative_flags(
+        speculative_type = "mtp",
+        spec_draft_n_max = None,
+        extra_args = None,
+        model_identifier = Q4,
+        model_path = gguf,
+        gpus = True,
+        binary = "/fake/llama-server",
+    )
+    return _depth(flags)
+
+
+@pytest.mark.parametrize(
+    "family,amd_apu,expected",
+    [
+        ("unified", True, NEW_N),
+        ("unified", False, QWEN4_N),
+        ("metal", True, QWEN4_N),
+        ("vulkan", True, QWEN4_N),
+    ],
+)
+def test_an_amd_apu_on_rocm_drafts_deeper_with_the_new_head(
+    tmp_path, monkeypatch, family, amd_apu, expected
+):
+    _draft_on(monkeypatch, family)
+    _amd_apu(monkeypatch, amd_apu)
+    assert _new_head_depth(tmp_path, monkeypatch) == expected
+
+
+@pytest.mark.parametrize(
+    "rows,expected",
+    [
+        ([STRIX_VK], NEW_N),
+        ([_vulkan_row("AMD Radeon(TM) 8060S Graphics")], NEW_N),
+        ([STRIX_VK, _vulkan_row("AMD Radeon RX 9070 XT", igpu = False)], QWEN4_N),
+        ([_vulkan_row("NVIDIA GeForce RTX 5090", igpu = False)], QWEN4_N),
+        ([_vulkan_row("Intel(R) Arc(TM) 140V GPU")], QWEN4_N),
+        ([_vulkan_row("Radeon 8060S Graphics", known = False)], QWEN4_N),
+        ([_vulkan_row("")], QWEN4_N),
+        ([], QWEN4_N),
+    ],
+)
+def test_vulkan_drafts_deeper_only_when_every_device_is_an_amd_igpu(
+    tmp_path, monkeypatch, rows, expected
+):
+    _draft_on(monkeypatch, "vulkan")
+    _vulkan_rows(monkeypatch, *rows)
+    assert _new_head_depth(tmp_path, monkeypatch) == expected
+
+
+@pytest.mark.parametrize("family", ["unified", "vulkan"])
+def test_an_amd_apu_launches_and_prices_the_new_head_depth(tmp_path, monkeypatch, family):
+    monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
+    _draft_on(monkeypatch, family)
+    if family == "vulkan":
+        _vulkan_rows(monkeypatch, STRIX_VK)
+    apu = family == "unified"
+    _head_digests(monkeypatch, lc._QWEN4_NEW_MTP_HEAD_SHA256)
+    depth, charged = _launched_and_priced(tmp_path / "default", Q4, amd_apu = apu)
+    assert depth == NEW_N
+    assert charged == _priced_at(tmp_path, Q4, NEW_N, amd_apu = apu)
 
 
 @pytest.mark.parametrize("family", ["metal", "unified"])

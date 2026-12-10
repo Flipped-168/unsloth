@@ -285,6 +285,7 @@ from ._utils import (
     set_module_gradient_checkpointing,
     switch_training_mode,
     _is_seq2seq_lm_config,
+    _set_generate_param,
 )
 from ._utils import *
 from ._utils import _ignore_block_swap_params_for_ddp
@@ -347,6 +348,7 @@ from .loader_utils import (
     raise_if_bnb_cpu_spill,
     requested_device_map,
     resolve_auto_block_swap,
+    auto_block_swap_spans_gpus,
     auto_plan_expert_lora_note,
     ddp_auto_block_swap_launch,
     auto_offload_for_launch,
@@ -933,8 +935,22 @@ def _router_logits_off_for_generate(model, kwargs):
         or getattr(config, "output_router_logits", False)
     ):
         return
-    if _unsloth_generate_accepts_kwarg(model, "output_router_logits"):
+    if _unsloth_generate_accepts_kwarg(
+        model, "output_router_logits"
+    ) or _forward_takes_transformers_kwarg(model, "output_router_logits"):
         kwargs["output_router_logits"] = False
+
+
+def _forward_takes_transformers_kwarg(model, key):
+    """Qwen4-MoE reads output_router_logits only from forward's **kwargs, so no signature names it."""
+    try:
+        from transformers.utils.generic import TransformersKwargs
+        params = inspect.signature(model.forward).parameters.values()
+    except (ImportError, TypeError, ValueError, AttributeError):
+        return False
+    return key in getattr(TransformersKwargs, "__optional_keys__", ()) and any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params
+    )
 
 
 def _is_scaled_word_embedding_forward(cls, forward):
@@ -2626,7 +2642,9 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
             config_pad_token_id = decoder_pad_token_id
     if (is_dia or _is_text_seq2seq_config(self.config)) and config_pad_token_id is not None:
         default_pad_token_id = config_pad_token_id
-    kwargs["pad_token_id"] = kwargs.pop("pad_token_id", default_pad_token_id)
+    _set_generate_param(
+        kwargs, "pad_token_id", kwargs.get("pad_token_id", default_pad_token_id), overwrite = False
+    )
 
     try:
         kwargs["pixel_values"] = kwargs["pixel_values"].to(dtype)
@@ -2667,9 +2685,9 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         isinstance(unsupported_fields, dict) and "cache_implementation" in unsupported_fields
     )
     if _uses_flash_attention_for_generation(self.config):
-        # Pin the literal "dynamic": None is merged back to the model default, and a static cache still arrives via kwargs or the caller's generation_config (TRL). The kwarg wins, since update runs last; skip it when the caller passed a cache.
+        # Pin the literal "dynamic": None is merged back to the model default, and a static cache still arrives via kwargs or the caller's generation_config (TRL); skip it when the caller passed a cache.
         if _caller_cache is None and not rejects_cache_fields:
-            kwargs["cache_implementation"] = "dynamic"
+            _set_generate_param(kwargs, "cache_implementation", "dynamic", force = True)
         try:
             with (
                 _get_inference_mode_context_manager(self),
@@ -2768,21 +2786,14 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
     compile_config = _decode_compile_config if compile_decode else _compile_config
     if _is_decode_compile_model(self):
         _match_compiled_call(self, compile_decode)
-    if "generation_config" in kwargs:
-        kwargs["generation_config"].cache_implementation = (
-            dynamic_implementation if force_dynamic_cache else cache_implementation
-        )
-        # kwargs are applied after the config merge, so an explicit value survives.
-        if force_dynamic_cache:
-            kwargs["cache_implementation"] = dynamic_implementation
-        if cache_implementation is not None:
-            kwargs["generation_config"].compile_config = compile_config
-    else:
-        kwargs["cache_implementation"] = (
-            dynamic_implementation if force_dynamic_cache else cache_implementation
-        )
-        if cache_implementation is not None:
-            kwargs["compile_config"] = compile_config
+    _set_generate_param(
+        kwargs,
+        "cache_implementation",
+        dynamic_implementation if force_dynamic_cache else cache_implementation,
+        force = force_dynamic_cache,
+    )
+    if cache_implementation is not None:
+        _set_generate_param(kwargs, "compile_config", compile_config)
 
     decode_scope = _CompileDecodeOnRepeat(self) if compile_decode else contextlib.nullcontext()
 
@@ -5307,58 +5318,69 @@ class FastBaseModel:
             cache_dir = kwargs.get("cache_dir"),
             local_files_only = local_files_only or None,
         )
-        # A no-op unless the caller asked for "unsloth" (or set UNSLOTH_AUTO_DEVICE_MAP); an already-planned map comes back unchanged.
-        device_map = resolve_unsloth_device_map(
+        _auto_offload_multi_gpu = _offload_layers == "auto" and auto_block_swap_spans_gpus(
             requested_device_map(device_map),
-            model_name,
-            fast_inference = fast_inference,
-            full_finetuning = full_finetuning,
-            planner_kwargs = planner_kwargs_with_max_memory(device_map_planner_kwargs, kwargs),
-            skip_reason = _planner_skip_reason,
-            planner_config = _planner_config,
-            planner_config_reason = _planner_config_reason,
-            # Packed GGUF layers stay GGUF blocks; a model rebuilt from the config would size them dense.
-            planner_inputs = (
-                lambda: gguf_packed_planner_inputs(
-                    model_name,
-                    kwargs.get("gguf_file"),
-                    auto_config,
-                    torch_dtype if isinstance(torch_dtype, torch.dtype) else None,
-                    _gguf_hub_kwargs,
-                )
-            )
-            if _gguf_packed_load
-            else None,
-            **planner_config_overrides(kwargs),
-            token = token,
-            trust_remote_code = trust_remote_code,
-            **planner_hub_kwargs(kwargs),
-            # The pin the config and weights below use; the default branch would size a different checkpoint than the one being loaded.
-            revision = _revision,
-            # The dtype the load below is given: from_pretrained overrides config.json, so planning the checkpoint's own mis-sizes by 2x whenever it changed.
-            **add_dtype_kwargs(torch_dtype),
-            # A caller-supplied config overrides the flags: loader.py clears them when it forwards one, so the flags alone would size a 4bit load at full precision.
-            **planner_quantization_kwargs(
-                **compressed_tensors_planner_quantization(
-                    auto_config, load_in_4bit, load_in_8bit, user_quantization_config
-                ),
-                rewritten_quantization_config = modelopt_planner_quantization_config(
-                    auto_config, dequantize = load_in_16bit
-                )
-                if _modelopt_rewritten
-                else fp8_to_nf4_planner_quantization_config(
-                    auto_config,
-                    SKIP_QUANTIZATION_MODULES + _architecture_skip_modules(model_types),
-                ),
-                extra_skip_modules = _architecture_skip_modules(model_types) or None,
-            ),
+            planner_kwargs_with_max_memory(device_map_planner_kwargs, kwargs),
         )
+
+        def _resolve_device_map(device_map):
+            return resolve_unsloth_device_map(
+                requested_device_map(device_map),
+                model_name,
+                fast_inference = fast_inference,
+                full_finetuning = full_finetuning,
+                planner_kwargs = planner_kwargs_with_max_memory(device_map_planner_kwargs, kwargs),
+                skip_reason = _planner_skip_reason,
+                planner_config = _planner_config,
+                planner_config_reason = _planner_config_reason,
+                # Packed GGUF layers stay GGUF blocks; a model rebuilt from the config would size them dense.
+                planner_inputs = (
+                    lambda: gguf_packed_planner_inputs(
+                        model_name,
+                        kwargs.get("gguf_file"),
+                        auto_config,
+                        torch_dtype if isinstance(torch_dtype, torch.dtype) else None,
+                        _gguf_hub_kwargs,
+                    )
+                )
+                if _gguf_packed_load
+                else None,
+                **planner_config_overrides(kwargs),
+                token = token,
+                trust_remote_code = trust_remote_code,
+                **planner_hub_kwargs(kwargs),
+                # Pin the revision the load uses; unpinned, the planner sizes a different checkpoint.
+                revision = _revision,
+                **add_dtype_kwargs(torch_dtype),
+                # Flags alone would plan 4bit at full precision: loader.py clears them when a caller config is forwarded.
+                **planner_quantization_kwargs(
+                    **compressed_tensors_planner_quantization(
+                        auto_config, load_in_4bit, load_in_8bit, user_quantization_config
+                    ),
+                    rewritten_quantization_config = modelopt_planner_quantization_config(
+                        auto_config, dequantize = load_in_16bit
+                    )
+                    if _modelopt_rewritten
+                    else fp8_to_nf4_planner_quantization_config(
+                        auto_config,
+                        SKIP_QUANTIZATION_MODULES + _architecture_skip_modules(model_types),
+                    ),
+                    extra_skip_modules = _architecture_skip_modules(model_types) or None,
+                ),
+            )
+
+        if not _auto_offload_multi_gpu:
+            device_map = _resolve_device_map(device_map)
 
         if int(load_in_4bit) + int(load_in_8bit) + int(load_in_16bit) >= 2:
             raise RuntimeError(
                 "Unsloth: Can only load in 4bit or 8bit or 16bit, not a combination!"
             )
-        if _offload_layers and block_swap_load_device(device_map) is None:
+        if (
+            _offload_layers
+            and not _auto_offload_multi_gpu
+            and block_swap_load_device(device_map) is None
+        ):
             _offload_layers = refuse_block_swap_load(
                 _offload_layers,
                 "needs every layer on one GPU; pass offload_layers to get_peft_model instead.",
@@ -5417,6 +5439,9 @@ class FastBaseModel:
                 **_gguf_plan_kwargs,
             )
             _gguf_packed_offload = bool(_offload_layers and _gguf_packed_load)
+            if _auto_offload_multi_gpu and not _offload_layers:
+                # Nothing goes to host RAM: the map planner places the whole model.
+                device_map = _resolve_device_map(device_map)
             _ddp_auto_swap = _ddp_auto_swap and _embedding_needed is not None
             _expert_lora_note = auto_plan_expert_lora_note()
             if _ddp_auto_swap:
@@ -5429,6 +5454,12 @@ class FastBaseModel:
         # After the Block Swap decisions: Auto plans only `{"": N}`, and the collapse above would re-cover the CPU-kept table.
         device_map = exclude_no_placement_params(device_map, model_class, auto_config)
         _block_swap_state = None
+        # A block swap over a multi-GPU map is still a split model: its dispatch hooks need the same repair.
+        _swap_spans_gpus = (
+            bool(_offload_layers)
+            and _auto_offload_multi_gpu
+            and block_swap_load_device(device_map) is None
+        )
 
         # Prefetch the repo (killable child) so the in-process load is a cache hit. vLLM owns the download only when actually available; if it was requested but is missing, the load falls through in-process, so warm the weights here.
         _vllm_owns_weights = fast_inference and is_vLLM_available()
@@ -5765,8 +5796,7 @@ class FastBaseModel:
                     True if _gguf_embedding_on_host else offload_embedding,
                 )
 
-                # One card by construction: the layers in host RAM are not an offloaded dispatch.
-                if _block_swap_state is None:
+                if _block_swap_state is None or _swap_spans_gpus:
                     _attach_bnb_multidevice_hooks(
                         model,
                         load_in_4bit = load_in_4bit,
@@ -6542,7 +6572,7 @@ class FastBaseModel:
             not fast_inference
             and not offload_embedding
             and not getattr(_base, "_unsloth_embedding_offloaded", False)
-            and _block_swap_state is None
+            and (_block_swap_state is None or _swap_spans_gpus)
         ):
             try:
                 _repaired = _repair_dispatch_hooks(model)
