@@ -4908,6 +4908,7 @@ class CfgParallelRouter:
         self._split_scaled: Optional[tuple] = None
         # tokens per call the replica card was priced for when the copy was built: a larger token split is priced again
         self.admitted_tokens: Optional[int] = None
+        self._lend_split_room: Optional[Callable[[], bool]] = None
         self._room_refused: Optional[str] = None
 
     def describe(self) -> dict[str, Any]:
@@ -5163,7 +5164,9 @@ class CfgParallelRouter:
             # each half would take its own activation amax (dynamic NVFP4): not the one-card computation
             return self._skip_split(f"per-call activation scaling ({self._split_scaled[0]})")
         if self.replica is not None:
-            room = self._split_room_refusal(module, latent)
+            room = self._split_room_refusal(
+                module, latent, lend_for_pair = self.rows_paired and n == 2
+            )
             if room is not None:
                 return self._skip_split(room)
         try:
@@ -5322,6 +5325,16 @@ class CfgParallelRouter:
             self.branch = 0
             return None
         room = self._split_room_refusal(module, latent)
+        if (
+            room is not None
+            and self._lend_split_room is not None
+            and not edit
+            and not self.rows_paired
+            and latent.shape[0] == 1
+        ):
+            # Only after all the other split checks passed. Never spend the card's reserve.
+            if self._lend_split_room():
+                room = self._split_room_refusal(module, latent)
         if room is not None:
             # this step runs whole on the source; the replica stays for the smaller calls it was priced for
             self.stats["sequence_split_skip"] = room
@@ -5403,7 +5416,13 @@ class CfgParallelRouter:
         self.stats["sequence_splits"] += 1
         return out
 
-    def _split_room_refusal(self, module: Any, latent: Any) -> Optional[str]:
+    def _split_room_refusal(
+        self,
+        module: Any,
+        latent: Any,
+        *,
+        lend_for_pair: bool = False,
+    ) -> Optional[str]:
         """Why the replica card cannot take its share of this call (a token half, a batch half or a guidance branch),
         else None. The copy was priced for the tokens of the call that built it (``_build_replica``); a call with more
         is priced by the same rule against the card's free memory now: an out-of-memory error there can surface as a
@@ -5416,6 +5435,8 @@ class CfgParallelRouter:
             return None
         free, total = self._secondary_free_total_mib()
         if free is None:
+            if self._lend_split_room is not None:
+                return "cannot confirm room on the replica card"
             return None
         need = replica_activation_mib(module, int(tokens)) + max(
             0, replica_working_mib(module) - _REPLICA_BASE_RESERVE_MIB
@@ -5423,6 +5444,9 @@ class CfgParallelRouter:
         reserve = _replica_reserve_mib(free, total)
         if need + reserve <= free:
             return None
+        # A paired Klein call puts one complete row on each card. Reprice after the move.
+        if lend_for_pair and self._lend_split_room is not None and self._lend_split_room():
+            return self._split_room_refusal(module, latent)
         return (
             f"a {tokens}-token call needs {need} MiB and a {reserve} MiB reserve on {self.secondary}, "
             f"{free} MiB free beside the replica (built for {admitted} tokens)"
@@ -6233,6 +6257,84 @@ def flux3_rows_pair_refusal(pipe: Any) -> Optional[str]:
     if router is None:
         return "CFG-parallel not armed"
     return router.rows_pair_refusal()
+
+
+@contextlib.contextmanager
+def flux3_split_room(pipe: Any, steps: int, kwargs: dict):
+    """A large Klein call may borrow space from the replica card's idle encoder until this modular call ends."""
+    if (
+        os.environ.get("UNSLOTH_FLUX3_SPLIT_TE_LOAN", "1") == "0"
+        or steps < 8
+        or kwargs.get("height") not in (1536, 2048)
+        or kwargs.get("height") != kwargs.get("width")
+        or kwargs.get("image") is not None
+        or not pipe.is_distilled
+        or getattr(pipe, "_unsloth_cuda_graphs", None)
+        or getattr(pipe, "_unsloth_loras", None)
+    ):
+        yield
+        return
+    router = _CFG_ROUTERS.get(pipe)
+    if router is None or router.replica is None or router._lend_split_room:
+        yield
+        return
+    if router.rows_paired and os.environ.get("UNSLOTH_FLUX3_PAIR_TE_LOAN") != "1":
+        yield
+        return
+
+    from . import diffusion_vae_oom as recovery
+    from .diffusion_sequence_parallel import _card_identity
+    from .diffusion_te_truncate import _find_stack
+
+    card = router.secondary
+    try:
+        # Checked before the hook goes in: other cards keep main's split checks untouched.
+        t4 = all(_card_identity(dev) == ("Tesla T4", (7, 5)) for dev in (router.primary, card))
+    except Exception:  # noqa: BLE001
+        t4 = False
+    if not t4:
+        yield
+        return
+    session = recovery.DecodeSession(pipe.vae, card, logger = router.logger)
+
+    tried = False
+
+    def lend() -> bool:
+        nonlocal tried
+        if tried:
+            return False
+        tried = True
+        encoder = pipe.text_encoder
+        if encoder is None or recovery._hooked(encoder):
+            return False
+        stack = _find_stack(encoder)
+        if stack is None or len(stack[1]) < 16:
+            return False
+        # About 3 GiB for half the 32 live decoder layers. Leave embeddings and the boundary in place.
+        layers = list(stack[1])[:16]
+        if any(recovery._placement(layer, card) != "plain" for layer in layers):
+            return False
+        host = recovery._host_free_mib()
+        mib = (sum(recovery._nbytes(layer) for layer in layers) + (1 << 20) - 1) >> 20
+        if host is None or host < mib + recovery.HOST_MARGIN_MIB:
+            return False
+        for i, layer in enumerate(layers):
+            change = session._component_change(f"text_encoder.layer.{i}", layer)
+            if not session.apply(lambda layer = layer: recovery._to_host(layer), change):
+                session.restore()
+                return False
+        if router.logger is not None:
+            router.logger.info(
+                "diffusion.multigpu: lent %d MiB of text layers for the Klein split", mib
+            )
+        return True
+
+    router._lend_split_room = lend
+    try:
+        yield
+    finally:
+        router._lend_split_room = None
+        session.restore()
 
 
 @contextlib.contextmanager
