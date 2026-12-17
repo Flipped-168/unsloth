@@ -4421,7 +4421,10 @@ class ResponsesFunctionCallOutputInputItem(BaseModel):
 
     type: Literal["function_call_output"]
     id: Optional[str] = None
-    call_id: str
+    # Codex sends untrusted context (e.g. goal_objective) as a named output with no call_id.
+    call_id: Optional[str] = None
+    name: Optional[str] = None
+    namespace: Optional[str] = None
     output: Union[str, list] = Field(
         ..., description = "String or content-array result of the tool call."
     )
@@ -5288,6 +5291,20 @@ class DiffusionLoadRequest(BaseModel):
         "NO torch.compile -> fast first image, no compile tax), "
         "default (also regional torch.compile where eligible), "
         "max (also TF32 + fused QKV).",
+    )
+    local_files_only: bool = Field(
+        False,
+        description = "Load only local or cached model files. Stop if a required file is missing "
+        "instead of downloading it. Applies to this image load only.",
+    )
+    planned_te_bf16_auto: bool = Field(
+        False,
+        description = "Replay the download plan's automatic BF16 encoder on this cache-only load.",
+    )
+    require_cached_text_encoder: Optional[Literal["fp8", "int8"]] = Field(
+        None,
+        description = "Require the selected Qwen-Image-2.1 text encoder to be cached. "
+        "If unavailable, stop the load before downloading any replacement encoder.",
     )
     text_encoder_quant: Optional[
         Literal["auto", "none", "off", "fp8", "fp8_dynamic", "int8", "nvfp4"]
@@ -6743,6 +6760,12 @@ class DiffusionDownloadPlanResponse(BaseModel):
     )
     checkpoint_bytes: int = Field(
         0, description = "Declared size of the selected checkpoint within required_bytes"
+    )
+    planned_te_bf16_auto: bool = Field(
+        False, description = "Auto selected the dense BF16 text encoder for this pipeline."
+    )
+    reused_text_encoder: Optional[Literal["fp8"]] = Field(
+        None, description = "Cached text encoder reused by Auto in place of a new download."
     )
     incompatible_reason: Optional[str] = Field(
         None,
