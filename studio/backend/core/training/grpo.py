@@ -172,6 +172,7 @@ def parse_number(value: Any) -> Optional[float]:
         return None
     if isinstance(text, (int, float)):
         return float(text) if math.isfinite(float(text)) else None
+    text = text.replace("\N{MINUS SIGN}", "-")
     last = None
     for last in _NUMBER.finditer(text):
         pass
@@ -498,9 +499,12 @@ def _final_assistant(value: Any) -> Optional[str]:
     return None
 
 
+_ALPACA_PROMPT = ("instruction", "input")
+
+
 def build_prompt_dataset(
     dataset,
-    prompt_column: Optional[str] = None,
+    prompt_column: Optional[str | tuple[str, str]] = None,
     answer_column: Optional[str] = None,
     system_prompt: Optional[str] = None,
     rewards: Iterable[dict] = (),
@@ -509,9 +513,20 @@ def build_prompt_dataset(
     rewards = list(rewards)
     columns = list(getattr(dataset, "column_names", None) or [])
     first_row = dataset[0] if len(dataset) else None
+    # The worker passes the resolved selector back in for a separate eval split.
+    alpaca = prompt_column == _ALPACA_PROMPT
     prompt_col, answer_col = resolve_columns(
-        columns, prompt_column, answer_column, rewards, first_row
+        columns, "input" if alpaca else prompt_column, answer_column, rewards, first_row
     )
+    if alpaca or (not prompt_column and prompt_col == "input" and answer_col == "output"):
+        text_pair = "instruction" in columns and all(
+            isinstance((first_row or {}).get(key), (str, type(None))) for key in _ALPACA_PROMPT
+        )
+        if alpaca and not text_pair:
+            raise GRPOConfigError(
+                "Expected text instruction and input columns in the eval dataset."
+            )
+        alpaca = text_pair
     system_prompt = (system_prompt or "").strip() or None
     # A conversation column carries its own reference answer in the last assistant turn.
     answer_from_messages = (
@@ -521,7 +536,12 @@ def build_prompt_dataset(
     )
 
     def _row(example):
-        out = {"prompt": prompt_messages(example[prompt_col], system_prompt)}
+        prompt = example[prompt_col]
+        if alpaca:
+            instruction = _content_text(example["instruction"]).strip()
+            context = _content_text(prompt).strip()
+            prompt = f"{instruction}\n\n{context}".strip()
+        out = {"prompt": prompt_messages(prompt, system_prompt)}
         if answer_col is not None:
             value = example[answer_col]
             out["answer"] = (
@@ -536,7 +556,8 @@ def build_prompt_dataset(
         return out
 
     mapped = dataset.map(_row, remove_columns = columns, desc = "Building GRPO prompts")
-    return mapped, prompt_col, answer_col or (prompt_col if answer_from_messages else None)
+    selector = _ALPACA_PROMPT if alpaca else prompt_col
+    return mapped, selector, answer_col or (prompt_col if answer_from_messages else None)
 
 
 # ---------------------------------------------------------------- trainer arguments and metrics
@@ -639,6 +660,29 @@ def rl_metrics_from_logs(logs: Optional[dict]) -> Optional[dict]:
     if per_reward:
         out["rewards"] = per_reward
     return out or None
+
+
+def eval_rl_metrics_from_logs(logs: Optional[dict]) -> Optional[dict]:
+    """The held-out GRPO numbers in an evaluation log record (TRL prefixes them `eval_`), keyed `eval_<name>`
+    (`eval_reward`, `eval_kl`, `eval_completion_length`, ..., `eval_rewards`), or None."""
+    if not logs:
+        return None
+    stripped = {str(k)[len("eval_") :]: v for k, v in logs.items() if str(k).startswith("eval_")}
+    metrics = rl_metrics_from_logs(stripped)
+    if not metrics:
+        return None
+    return {f"eval_{name}": value for name, value in metrics.items()}
+
+
+def merged_rl_metrics(logs: Optional[dict]) -> Optional[dict]:
+    """Training and evaluation GRPO numbers of one log record in one dict, or None when it has neither."""
+    out = {**(rl_metrics_from_logs(logs) or {}), **(eval_rl_metrics_from_logs(logs) or {})}
+    return out or None
+
+
+# A GRPO evaluation generates num_generations completions for every eval prompt at each evaluation, so the
+# eval prompts are capped well below the automatic held-out split's 128 rows.
+GRPO_EVAL_MAX_PROMPTS = 64
 
 
 def _finite(value: Any) -> Optional[float]:
