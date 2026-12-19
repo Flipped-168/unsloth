@@ -5124,6 +5124,11 @@ def _patch_trainer_marks_models(Trainer):
 
 _patch_trainer_marks_models(transformers.trainer.Trainer)
 
+# Backport for transformers < 5.27.1 (UNSLOTH_GA_WINDOW_SYNC=0 disables).
+from ._ga_window_sync import patch_trainer_short_window_sync as _patch_trainer_short_window_sync
+
+_patch_trainer_short_window_sync(transformers.trainer.Trainer)
+
 
 def patch_mistral_nemo_config(config):
     if "head_dim (" not in config:
@@ -6377,13 +6382,27 @@ transformers.utils.quantization_config.BitsAndBytesConfig.__init__ = _BitsAndByt
 import pickle
 
 
+def _offload_location(temporary_location, name_or_path):
+    name_or_path = str(name_or_path)
+    # Resolve local paths: os.path.join drops temporary_location for absolute names and ".." can escape it.
+    if os.path.isabs(name_or_path) or name_or_path.startswith(".") or os.path.exists(name_or_path):
+        name_or_path = os.path.abspath(name_or_path)
+    drive, name_or_path = os.path.splitdrive(name_or_path)
+    # Keep the drive as a folder; drop "?" and "." of \\?\ prefixes (invalid folder names).
+    parts = drive.replace(":", "").replace("/", "\\").split("\\")
+    drive = "\\".join(p for p in parts if p not in ("", "?", "."))
+    name_or_path = os.path.join(os.sep, drive, name_or_path.lstrip("\\/"))
+    name_or_path = os.path.normpath(name_or_path).lstrip(os.sep)
+    return os.path.join(temporary_location, name_or_path)
+
+
 def offload_to_disk(
     W,
     model,
     name,
     temporary_location: str = "_unsloth_temporary_saved_buffers",
 ):
-    file_location = os.path.join(temporary_location, model.config._name_or_path)
+    file_location = _offload_location(temporary_location, model.config._name_or_path)
     if not os.path.exists(file_location):
         os.makedirs(file_location)
 
@@ -10420,6 +10439,7 @@ def snapshot_residual_lora_init(model, init_lora_weights):
         return
     # The scale the base rewrite used: LoftQ fits B0 @ A0 to W - Q unscaled, the others subtract s * B0 @ A0.
     unscaled = init_lora_weights == "loftq"
+    seen = False
     for module in model.modules():
         initial = {
             k: (
@@ -10431,6 +10451,10 @@ def snapshot_residual_lora_init(model, init_lora_weights):
         }
         if initial:
             module._unsloth_initial_lora = initial
+            seen = True
+    if seen:
+        from ._initial_lora_reference import mark_snapshot
+        mark_snapshot()
     if init_lora_weights in CONVERT_ON_SAVE_LORA_WEIGHTS:
         save_lora_relative_to_original_base(model)
 
