@@ -20,8 +20,9 @@ if HERE not in sys.path:
 
 import _launch_plan_harness as H  # noqa: E402
 
-# One xdist worker: the module-scoped plan fixture then builds the matrix once.
-pytestmark = pytest.mark.xdist_group("launch_plan_guard")
+_PLAN_TIMEOUT = 900
+# Any test can build the shared plan first. Let subprocess.run reap it before xdist loses the worker.
+pytestmark = [pytest.mark.xdist_group("launch_plan_guard"), pytest.mark.timeout(_PLAN_TIMEOUT + 30)]
 
 GIB = 1 << 30
 # Drafters needing recurrent rollback snapshots (llama.cpp need_n_rs_seq).
@@ -61,7 +62,7 @@ def plan(tmp_path_factory):
         ],
         capture_output = True,
         text = True,
-        timeout = 900,
+        timeout = _PLAN_TIMEOUT,
     )
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
     with open(out) as f:
@@ -283,6 +284,42 @@ def test_launch_sanity(plan):
     _report(bad, "with a contradictory or out-of-range launch")
 
 
+def test_dropped_auto_drafter_launches_the_spec_off_plan(plan):
+    """Auto dropping the NemoChonk drafter for the expert cache (one 16 GB card) launches the spec-off plan."""
+    res = plan["results"]
+    cell = "cuda-linux|nemochonk_95b_a7b_q4kxl|v{:02d}|g4|r64|{}"
+    auto, off = res[cell.format(16, "r142")], res[cell.format(16, "r142_off")]
+    assert H.normalize(auto["argv"], plan["models_dir"]) == H.normalize(
+        off["argv"], plan["models_dir"]
+    )
+    assert auto.get("env_added") == off.get("env_added")
+    assert not _spec_types(auto["argv"]) and auto.get("spec_mtp_dropped_for_cache")
+    assert auto.get("requested_spec_mode") == "auto"
+    for vram, profile in ((16, "r142_keep"), (12, "r142"), (24, "r142")):
+        kept = _spec_types(res[cell.format(vram, profile)]["argv"])
+        assert any("mtp" in t for t in kept), (vram, profile, kept)
+
+
+def test_hip_hc_prompt_fuse_without_rocm_torch(plan):
+    """#24667's Qwen4 fusion reaches a chat-only HIP install (#22093) as it does a ROCm torch one; a Strix
+    Halo there plans blind, inside the Windows HIP APU ceiling (262144)."""
+    res = plan["results"]
+    want = {
+        "rocm-linux|qwen4_35b_a3b_q4kxl|v32|g4|r64|r9700_hip": "1",
+        "rocm-linux|qwen4_35b_a3b_q4kxl|v32|g4|r64|r9700_hip_torch": "1",
+        "rocm-win|qwen4_35b_a3b_q4kxl|v32|g4|r64|r9700_hip": "1",
+        "rocm-win|qwen4_35b_a3b_q4kxl|v32|g4|r64|r9700_hip_torch": "1",
+        "rocm-win|qwen4_35b_a3b_q4kxl|v100|g4|r128|gfx1151_hip": "1",
+        "rocm-win|qwen4_35b_a3b_q4kxl|v100|g4|r128|gfx1151_hip_off": None,
+        "rocm-win|nemochonk_95b_a7b_q4kxl|v100|g4|r128|gfx1151_hip": None,
+    }
+    got = {cid: (res[cid].get("env_added") or {}).get("GGML_HIP_HC_PROMPT_FUSE") for cid in want}
+    assert got == want
+    for cid in res:
+        if "gfx1151_hip" in cid:
+            assert 0 < _int(_flag(res[cid]["argv"], "-c", "--ctx-size"), 0) <= 262144, cid
+
+
 def test_golden_launch_table(plan):
     if os.environ.get("LAUNCH_PLAN_FILTER") or os.environ.get("LAUNCH_PLAN_FULL") == "1":
         pytest.skip("the golden table covers the whole CI matrix only")
@@ -340,7 +377,7 @@ def test_moe_pin_avail_experts_kill_switch_restores_previous_plans(tmp_path):
         ],
         capture_output = True,
         text = True,
-        timeout = 900,
+        timeout = _PLAN_TIMEOUT,
         env = env,
     )
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
