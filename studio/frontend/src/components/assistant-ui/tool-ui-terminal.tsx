@@ -18,7 +18,7 @@ import { CopyBtn, ToolCodeCell } from "./tool-code-cell";
 import { ToolLiveOutput } from "./tool-live-output";
 import { ToolResultOutput } from "./tool-result-output";
 import { SandboxFiles } from "./sandbox-files-view";
-import { isSandboxToolResult, type SandboxFile } from "./sandbox-files";
+import { folderSession, isSandboxToolResult, type SandboxFile } from "./sandbox-files";
 import { MAX_PICTURES_BELOW_CARD } from "./tool-pictures";
 import { PicturesBelowCard, ToolPictures } from "./tool-ui-python";
 import { BackgroundTaskPanel } from "./background-task-panel";
@@ -42,21 +42,19 @@ const TerminalToolUIImpl: ToolCallMessagePartComponent = ({
 }) => {
   const command = toolArgText((args as { command?: unknown })?.command);
   const isRunning = isToolCallRunning(status);
-  // Args still streaming = the model is WRITING the command, not running it yet.
   const { propStatus } = useToolArgsStatus();
   const isWritingCommand = isRunning && propStatus.command === "streaming";
-  // Same test the adapter applies; a foreign result with only text would otherwise render alone.
   const structured = isSandboxToolResult(result)
     ? (result as unknown as {
         text: string;
-        sessionId?: string;
+        sessionId: string;
         images: string[];
         files?: SandboxFile[];
       })
     : null;
   const files = structured?.files ?? [];
   const images = structured?.images ?? [];
-  const sessionId = structured?.sessionId ?? "";
+  const sessionId = structured ? folderSession(structured) : "";
   const output =
     structured !== null
       ? toolResultText(structured.text)
@@ -64,14 +62,12 @@ const TerminalToolUIImpl: ToolCallMessagePartComponent = ({
         ? ""
         : toolResultText(result);
 
-  // Prefer the fuller live stream over a truncated result; after a reload only the result remains.
   const fullOutput = useToolOutput("toolFullOutput", toolCallId);
-  // Compare sanitized text on both sides or the reconciliation appends a duplicate prefix.
+  // Compare sanitized text on both sides, or a duplicate prefix is appended.
   const displayOutput = useMemo(
     () => preferSanitizedFullToolOutput(fullOutput, output),
     [fullOutput, output],
   );
-  // The gate opens only once the call parsed, so pending approval means the command is written.
   const awaitingApproval = useToolAwaitingApproval(toolCallId);
   const isWriting = isWritingCommand && !awaitingApproval;
   const taskLabel = isRunning ? null : backgroundTaskLabel(output);

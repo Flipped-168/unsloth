@@ -1792,16 +1792,12 @@ def test_thread_allows_only_one_research_run_but_original_can_retry(research_hom
     assert research_db.retry("run-1") == "planning"
 
 
+@pytest.mark.parametrize("model", ["Marco-DeepResearch-8B", "local-model"])
 @pytest.mark.parametrize(
-    "model,recovers,attempts,expected_status",
-    [
-        ("Marco-DeepResearch-8B", True, 2, "awaiting_approval"),
-        ("Marco-DeepResearch-8B", False, 2, "failed"),
-        ("local-model", True, 1, "failed"),
-    ],
+    "recovers,expected_status", [(True, "awaiting_approval"), (False, "failed")]
 )
-def test_planner_retries_marco_placeholder_steps(
-    research_home, monkeypatch, model, recovers, attempts, expected_status
+def test_planner_retries_placeholder_steps(
+    research_home, monkeypatch, model, recovers, expected_status
 ):
     supervisor, _ = _shared_setup_1()
     planning = research_db.claim_next(supervisor.worker_id)
@@ -1818,11 +1814,10 @@ def test_planner_retries_marco_placeholder_steps(
     asyncio.run(supervisor._process(planning))
     planned = research_db.get_run("run-1")
 
-    assert len(prompts) == attempts
+    assert len(prompts) == 2
     assert planned["status"] == expected_status
-    if attempts == 2:
-        assert prompts[1].startswith(prompts[0])
-        assert "Do not use punctuation placeholders." in prompts[1]
+    assert prompts[1].startswith(prompts[0])
+    assert "Do not use punctuation placeholders." in prompts[1]
     if expected_status == "awaiting_approval":
         assert planned["plan"] == _plan()
 
@@ -2134,11 +2129,7 @@ _SCRAPE_BUDGETS = {
 
 
 def _patch_web_rank(monkeypatch, *, retrieve = None):
-    """Stub the ephemeral web-RAG so loop-integration tests need no sqlite/vec store: by
-    default each scraped page renders as one ``<chunk>`` block, mirroring the real
-    ``retrieve_web_chunks`` output (whose retrieval/ranking is covered in test_web_rank.py)."""
     from core.rag import web_rank
-
     def default_retrieve(
         pages,
         query,
@@ -4759,8 +4750,7 @@ def tools_off(request):
 
 
 def test_no_run_is_set_going_while_tools_are_off(research_home, tools_off):
-    """The worker runs web_search and search_knowledge_base outside the request, so the caller's
-    tool policy is applied by the routes that hand it a run."""
+    """The worker runs tools outside the request, so routes must apply the caller's tool policy."""
     from fastapi import HTTPException
     from routes import research_runs as research_route
 
