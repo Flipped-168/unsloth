@@ -39,6 +39,7 @@ from core.inference.context_window import (
     is_loop_notice,
     newest_users_group,
     prompt_budget,
+    prompt_ceiling,
     reply_lends,
     truncate_oldest_messages,
     window_groups,
@@ -1124,6 +1125,8 @@ def earlier_thoughts_fit(line: int, prompt, count: Callable[[], int]) -> bool:
         return False
 
 
+# Share of the prompt that old thoughts must free.
+_WORTH_READING_AGAIN = 0.08
 # "<think></think>" and newlines: 4 as own tokens, 12 with Llama 2's tokenizer.
 _EMPTY_TAGS_TOKENS = 12
 
@@ -1139,6 +1142,7 @@ def fit_old_thoughts_first(
     count_tokens = kwargs["count_tokens"]
     window = kwargs["context_length"]
     target = prompt_budget(window, kwargs.get("max_tokens"))
+    most = prompt_ceiling(window, kwargs.get("max_tokens"), kwargs.get("attachment_window"))
     protected = kwargs.get("protected_message_ids")
     estimate = kwargs.get("estimate_message", estimate_message_tokens)
     before = None
@@ -1212,7 +1216,10 @@ def fit_old_thoughts_first(
         shown = leaving_out(fitted, sticky_thoughts)
         size = count_tokens(shown)
         before = size if before is None else before
-        if size > target:
+        # Leaving out has the whole prompt read again: not for little while the reply has room.
+        if size > most or (
+            size > target and size - count_tokens(fitted) >= size * _WORTH_READING_AGAIN
+        ):
             line = _with_headroom(target, kwargs.get("headroom_ratio"))
             shown, low, high = None, 1, len(steps)
             while low < high:
@@ -1614,7 +1621,11 @@ def fit_checkpoint_context(
     draft = None
     live: list = []
     lost_tail = dropped and sticky_exchanges and not retained
-    if (current_tokens > _most() or force_reset or lost_tail) and _resolved(can_reset):
+    # In a tool run the shorter block alone would have everything read again for a few tokens.
+    barely = not dropped and hold_target < current_tokens <= prompt_target
+    barely = barely and initial_tokens > prompt_target + held and messages[-1].get("role") == "tool"
+    over = current_tokens > _most() or force_reset or lost_tail or barely
+    if over and _resolved(can_reset):
         if on_evict is not None:
             on_evict()
         notes, notes_size = [], 0
@@ -1768,6 +1779,10 @@ def fit_checkpoint_context(
         projected, block, current_tokens = _attach_notes(
             projected, block, current_tokens, receipt_limit
         )
+    if is_new_epoch and turn_record is not None:
+        known = prompt_target if initial_tokens > prompt_target else 0
+        boundary = {"boundary_exchanges": retained, "boundary_notes": notes_size}
+        turn_record.remember(messages, fitted, projected, checkpoint_source, boundary, known)
     return projected, {
         "dropped_messages": dropped,
         "prompt_tokens_before": initial_tokens,
