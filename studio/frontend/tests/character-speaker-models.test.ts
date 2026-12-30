@@ -145,6 +145,16 @@ function chatRuntime() {
   } as never;
 }
 
+test("an explicit match uses the speaker's model without displacing the chat", async () => {
+  const model = { id: buildExternalModelId("conn-1", "gpt") };
+  const runtime = Object.assign(chatRuntime(), { params: { checkpoint: model.id } });
+  for (const id of ["mira", "otto"]) {
+    const run = await speakerModelRun(turnOf({ mira: model, otto: null }, id), runtime, new AbortController().signal);
+    assert.equal(Boolean(run.matchedAssignment), id === "mira");
+    assert.equal(run.chatModel, undefined);
+  }
+});
+
 test("each group turn runs on the speaker's own loaded model and the chat keeps its pick", async () => {
   serveStatus({ [GEMMA]: gemmaStatus }, primaryStatus);
   const signal = new AbortController().signal;
@@ -421,7 +431,7 @@ test("a chat whose character has its own model leaves the attachment check to th
         "./stores/chat-runtime-store": { useChatRuntimeStore: { getState: () => state } },
       },
     );
-    return new AudioAttachmentAdapter().add({ file: new File(["clip"], "hi.wav", { type: "audio/wav" }) });
+    return new AudioAttachmentAdapter(() => "main").add({ file: new File(["clip"], "hi.wav", { type: "audio/wav" }) });
   };
   assert.equal((await attach("own")).name, "hi.wav");
   for (const thread of ["chat", "plain", "hint", null]) {

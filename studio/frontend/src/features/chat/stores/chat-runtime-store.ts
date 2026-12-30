@@ -21,6 +21,7 @@ import { forgetThreadReads } from "../api/thread-read-cache.ts";
 import type { ImageDisclosure } from "../api/mcp-image";
 import type { PaidPicture } from "../paid-picture";
 import { onMcpDataCleared } from "../api/mcp-server-mutation-tracker";
+import type { LocalPick } from "../utils/local-pick";
 import type { NetworkRequest } from "../utils/network-request";
 import type { SandboxPaths } from "../utils/sandbox-paths";
 import type { ComputerUseAsk } from "../../computer-use/summary";
@@ -75,7 +76,7 @@ import {
   parseExternalModelId,
   providerModelSupportsStudioTools,
 } from "../external-providers";
-import { isOllamaManifestRef, otherQuantDefaults } from "../utils/qwen-sampling-table";
+import { isOllamaManifestRef, otherQuantDefaults, resolveQwenThinkingParams } from "../utils/qwen-sampling-table";
 import { type RagSource, parseRagSource } from "../utils/rag-source";
 import {
   type ChatPresetSource,
@@ -1331,6 +1332,10 @@ export function threadScopedOverride<K extends ThreadScopedSettingKey>(
   return activeThreadScopedSettings?.[key];
 }
 
+/** Values of sliders moved before the first message: also the defaults, but the chat keeps them. */
+const draftSamplingEdits = new Map<keyof typeof THREAD_SAMPLING_EDIT_MARKERS, number>();
+/** Set when the edited draft had an id (the first one after a launch): reopening it keeps its edits. */
+let draftEditsThreadId: string | null = null;
 const explicitlyEditedThreadFields = new Set<string>();
 type ModelPage = Pick<ChatRuntimeStore, "params" | "paramsByModel" | "rememberParamsPerModel">;
 type BegunChat = { state: ModelPage; typed: ThreadScopedSettings; resolved?: ThreadScopedSettings };
@@ -2579,6 +2584,26 @@ export function beginThreadScopedPairing(threadId: string): void {
   openThreadScopedPairingGate(threadId);
 }
 
+function holdDraftSamplingEdits(saved: ThreadScopedSettings | null): void {
+  const state = useChatRuntimeStore.getState();
+  const modelToCome = state.modelLoading || !state.params.checkpoint;
+  const itsOwn = modelToCome ? modelMemory(state, modelOnPage(state)) : {};
+  const held: typeof heldThreadScopedEdits = [];
+  for (const [key, value] of draftSamplingEdits) {
+    const edited = state.presetEditedKeys.includes(key);
+    // Replaced since, or about to be by the model to come.
+    if (state.params[key] !== value || (itsOwn[key] ?? value) !== value) continue;
+    if (saved?.[key] !== undefined || (modelToCome && !edited)) continue;
+    held.push(
+      { field: THREAD_SAMPLING_EDIT_MARKERS[key], writeGlobal: null, value: edited },
+      { field: key, writeGlobal: null, value },
+    );
+  }
+  // First, as edits made since the send are newer.
+  heldThreadScopedEdits.unshift(...held);
+  draftSamplingEdits.clear();
+}
+
 function openThreadScopedPairingGate(threadId: string): void {
   if (!useChatRuntimeStore.getState().threadScopedSettingsPending) {
     useChatRuntimeStore.setState({ threadScopedSettingsPending: true });
@@ -3040,30 +3065,45 @@ function modelMemory(state: ModelPage, checkpoint: string): PersistedInferencePa
   return (state.rememberParamsPerModel && state.paramsByModel[checkpoint]) || {};
 }
 
-export type InheritedParams = (live: ChatRuntimeStore, checkpoint: string) => InferenceParams;
+export type InheritedParams = (live: ChatRuntimeStore, checkpoint: string, queuedThinking?: boolean) => InferenceParams;
 
 function inheritedParams(sent: ChatRuntimeStore): InheritedParams {
   const chat = chatsBegunDuringLoad.get(threadScopedSettingsThreadId ?? "");
   const globalEdits = sent.rememberParamsPerModel ? null : { ...inferenceParamMutationVersions() };
   let defaults: ThreadScopedSettings | undefined;
-  return (live, checkpoint) => {
+  return (live, checkpoint, queuedThinking = live.reasoningEnabled) => {
+    const cap = loadedContextFor(checkpoint) ?? undefined;
+    const thinking = live.reasoningAlwaysOn || queuedThinking;
+    const sampling = live.supportsReasoning
+      ? resolveQwenThinkingParams(checkpoint, thinking, live.activeGgufVariant)
+      : null;
+    const recommended = {
+      ...live.loadedSampling,
+      maxTokens: cap ?? sent.params.maxTokens,
+      ...sampling,
+    };
     const own = getReplayedParams(
       sent.rememberParamsPerModel,
       rowsForQuant(live, sent.paramsByModel, checkpoint),
-      { ...sent.params, ...recommendedValuesForPick(live.loadedSampling, sent.activePresetSource, sent.presetEditedKeys) },
+      { ...sent.params, ...recommendedValuesForPick(recommended, sent.activePresetSource, sent.presetEditedKeys) },
       checkpoint,
       true,
-      loadedContextFor(checkpoint) ?? undefined,
+      cap,
     );
     defaults ??= chat?.resolved ?? newChatParams(chat?.state ?? sent, checkpoint);
     if (live.params.checkpoint !== checkpoint) return { ...own, ...defaults };
     const [before, now] = [modelMemory(sent, checkpoint), modelMemory(live, checkpoint)];
-    const base = paramsUnderChatValues?.checkpoint === checkpoint ? paramsUnderChatValues : live.params;
+    const base = loadedModelParams(live.params);
+    const otherMode: Partial<InferenceParams> | null =
+      sampling && thinking !== (live.reasoningAlwaysOn || live.reasoningEnabled)
+        ? resolveQwenThinkingParams(checkpoint, !thinking, live.activeGgufVariant)
+        : null;
     const params = { ...base, maxTokens: live.params.maxTokens };
     for (const key of [...THREAD_SCOPED_PARAM_KEYS, "maxTokens" as const]) {
       const slider = editedSamplingKey(key);
       const held = slider && (sent.activePresetSource === "custom" || sent.presetEditedKeys.includes(slider));
       if (held || before[key] !== now[key] || sent.activePreset !== live.activePreset ||
+          (otherMode && key in otherMode && base[key] === otherMode[key]) ||
           (globalEdits && globalEdits[key] !== inferenceParamMutationVersions()[key])) {
         setInferenceParam(params, key, own[key]);
       }
@@ -3096,6 +3136,10 @@ export function withChatOwnedSettings<T extends ChatRuntimeStore>(state: T): T &
   return { ...state, ...owned, params: params as unknown as T["params"], inheritedParams: inheritedParams(state) };
 }
 
+export function loadedModelParams(params: InferenceParams): InferenceParams {
+  return paramsUnderChatValues?.checkpoint === params.checkpoint ? paramsUnderChatValues : params;
+}
+
 export function withLoadedModelOverrides<T extends ChatRuntimeStore>(run: T, live: T): T {
   if (run.deepResearchEnabled && isPillClampedOff(run, "deepResearchEnabled")) {
     run = withDeepResearchSpent(run);
@@ -3117,10 +3161,11 @@ export function withLoadedModelOverrides<T extends ChatRuntimeStore>(run: T, liv
 }
 
 export function withModelMemory(
-  { params, inheritedParamKeys = [], inheritedParams: inherited }: Pick<QueuedChatRunSettings, "params" | "inheritedParamKeys" | "inheritedParams">,
+  settings: Pick<QueuedChatRunSettings, "params" | "inheritedParamKeys" | "inheritedParams" | "reasoningEnabled">,
   checkpoint: string,
 ): InferenceParams {
-  const own = inherited?.(useChatRuntimeStore.getState(), checkpoint);
+  const { params, inheritedParamKeys = [], inheritedParams, reasoningEnabled } = settings;
+  const own = inheritedParams?.(useChatRuntimeStore.getState(), checkpoint, reasoningEnabled);
   return own ? { ...params, ...Object.fromEntries(inheritedParamKeys.map((key) => [key, own[key]])) } : params;
 }
 
@@ -3797,6 +3842,7 @@ type ChatRuntimeStore = {
   externalContextWindows: Record<string, { window: number; displayOnly: boolean }>;
   modelLoading: boolean;
   loadingModelPick: (LoadingModelPick & { selectionSuperseded: boolean }) | null;
+  localPick: LocalPick | null;
   activeLoadId: string | null;
   activeNativePathToken: string | null;
   activeNativePathExpiresAtMs: number | null;
@@ -4367,6 +4413,27 @@ function getParamsByModelAfterEdit(
     nextParams.checkpoint,
   );
   return recorded ?? outgoing;
+}
+
+function loadedMinP(state: ChatRuntimeStore): number {
+  const thinking = state.supportsReasoning
+    ? resolveQwenThinkingParams(
+        state.params.checkpoint,
+        state.reasoningAlwaysOn || state.reasoningEnabled,
+        state.activeGgufVariant,
+      )
+    : null;
+  return thinking?.minP ?? state.loadedSampling?.minP ?? DEFAULT_INFERENCE_PARAMS.minP;
+}
+
+function forgetBeforeHydration(modelId: string, keys: Iterable<string>): void {
+  const pending = modelSamplingForgetsBeforeHydration.get(modelId) ?? new Set<string>();
+  const edits = modelParamEditsBeforeHydration.get(modelId);
+  for (const key of keys) {
+    pending.add(key);
+    if (edits) delete edits[key as keyof PersistedInferenceParams];
+  }
+  modelSamplingForgetsBeforeHydration.set(modelId, pending);
 }
 
 function keepEditedSamplingFromForget(
@@ -5923,6 +5990,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     set((state) => ({ codexFastMode, queuedSettingsEpoch: state.queuedSettingsEpoch + 1 }));
   },
   resetDraftChatSettings: () => {
+    draftSamplingEdits.clear();
     // Flush first: the pending write reads the live value this clears.
     flushThreadScopedSettingsWrite();
     if (ownsUnsentTemporaryChat()) {
@@ -6004,6 +6072,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
   externalContextWindows: {},
   modelLoading: false,
   loadingModelPick: null,
+  localPick: null,
   hydratePersistedSettings: async () => {
     if (get().settingsHydrated) {
       return;
@@ -6254,6 +6323,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       const effective = replayed
         ? restoreThreadScopedParams(nextParams)
         : nextParams;
+      if (!replayed && options?.fromThinkingMode !== true && !threadCapturesSampling()) {
+        for (const key of draftSamplingEdits.keys()) {
+          if (effective[key] !== state.params[key]) draftSamplingEdits.set(key, effective[key]);
+        }
+      }
       const changedParams = getChangedInferenceParams(
         nextParams,
         state.params,
@@ -6287,6 +6361,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         receivedTokenLimit = null;
       }
       if (fromPreset) {
+        draftSamplingEdits.clear();
         deferredPreset = null;
         presetForgottenKeys = presetPickForgetsKeys(state.params);
       }
@@ -6393,6 +6468,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         captureThreadScopedEdit(THREAD_SAMPLING_EDIT_MARKERS[chatKey], null, true);
         captureThreadScopedEdit(chatKey, null, get().params[chatKey]);
       }
+    } else if (editedKey && isThreadScopedParamKey(editedKey)) {
+      // The setParams that follows records the new value.
+      draftSamplingEdits.set(editedKey, get().params[editedKey]);
+      draftEditsThreadId = threadId;
     }
     const heldKey = chatKey ? undefined : editedKey;
     set((state) => {
@@ -6424,6 +6503,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     }
   },
   releasePresetEditedKeys: (keys) => {
+    for (const key of draftSamplingEdits.keys()) {
+      if (keys.includes(key)) draftSamplingEdits.delete(key);
+    }
     const threadId = settingsChatId();
     if (threadId !== null && threadCapturesSampling()) {
       const edited = chatEditedSamplingKeys(threadId);
@@ -6813,6 +6895,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         unsavedChatAutoCompact.set(activeThreadId, state.chatAutoCompactPercent);
       }
       if (activeThreadId !== state.activeThreadId) {
+        if (activeThreadId !== null && !options?.fromDraft && activeThreadId !== draftEditsThreadId) {
+          draftSamplingEdits.clear();
+        }
         sentFromDraft = options?.fromDraft && activeThreadId ? { threadId: activeThreadId, typed: {} } : null;
         if (threadSettingsWriteThreadId !== null) flushThreadScopedSettingsWrite();
       }
@@ -6899,6 +6984,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       let heldEffort: ReasoningEffort | undefined;
       const heldPills: Partial<Record<ClampedPillKey, boolean>> = {};
       if (threadId !== null && threadId === pendingPairingThreadId) {
+        holdDraftSamplingEdits(settings);
         for (const edit of heldThreadScopedEdits) {
           heldFields.add(edit.field);
           if (isThreadEditMarker(edit.field) && typeof edit.value === "boolean") {
@@ -7232,10 +7318,12 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
   setRememberedParamsForModel: (modelId, patch) =>
     set((state) => {
       if (!modelId || !hasKeys(patch)) return state;
-      // A connected-model save is private: fence only published notifications.
+      const live = state.params.checkpoint === modelId;
+      const autoMinP = patch.minPMode === "server-default" && patch.minP === undefined;
+      const livePatch = autoMinP ? { ...patch, minP: live ? loadedMinP(state) : undefined } : patch;
       observeEditClock();
-      notePickedForModel(modelId, patch);
-      for (const key of Object.keys(patch)) {
+      notePickedForModel(modelId, livePatch);
+      for (const key of Object.keys(livePatch)) {
         const barrier = { revision: editClock, nonce: 1 };
         acceptEdit(`model:${modelId}:${key}`, barrier);
         acceptEdit(`hold:${modelId}:${key}`, barrier);
@@ -7244,13 +7332,16 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         receivedTokenLimit = null;
       }
       const merged = { ...state.paramsByModel[modelId], ...patch };
+      if (autoMinP) {
+        delete merged.minP;
+        if (!state.settingsHydrated) forgetBeforeHydration(modelId, ["minP"]);
+      }
       const next = { ...state.paramsByModel, [modelId]: merged };
-      // Only the moved keys: the server merges per key, so a full snapshot clobbers other tabs.
-      // Not gated on hydration, unlike a defaults write: this is a typed edit for one model that
-      // can only set the keys it names, and gating it dropped an edit made while the initial
-      // /api/chat/settings request was out.
-      saveSettingsPatch({ inferenceParamsByModel: { [modelId]: patch } });
-      // Hold pre-hydration edits, or the in-flight response drops them.
+      // The live recommendation belongs to the loaded quant, not the model.
+      saveSettingsPatch({
+        inferenceParamsByModel: { [modelId]: patch },
+        ...(autoMinP && { forgetInferenceParamsByModel: { [modelId]: ["minP"] } }),
+      });
       if (!state.settingsHydrated) {
         modelParamEditsBeforeHydration.set(modelId, {
           ...modelParamEditsBeforeHydration.get(modelId),
@@ -7258,10 +7349,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         });
       }
       keepEditedSamplingFromForget(state, modelId, patch);
-      const live = state.params.checkpoint === modelId;
       const liveParams = live
         ? restoreThreadScopedParams(
-            capParamsToLoadedContext(state, { ...state.params, ...patch }),
+            capParamsToLoadedContext(state, { ...state.params, ...livePatch }),
           )
         : null;
       const liveChanged =
@@ -8743,15 +8833,7 @@ function adoptParamsFromAnotherWindow(
   if (modelId && state.rememberParamsPerModel && presetKeys) {
     const keys = new Set(presetKeys);
     if (!stalePreset && presetKeys.length) modelsShowingPresetPick.add(modelId);
-    if (!state.settingsHydrated) {
-      const pending = modelSamplingForgetsBeforeHydration.get(modelId) ?? new Set<string>();
-      const edits = modelParamEditsBeforeHydration.get(modelId);
-      for (const key of keys) {
-        pending.add(key);
-        if (edits) delete edits[key as keyof PersistedInferenceParams];
-      }
-      modelSamplingForgetsBeforeHydration.set(modelId, pending);
-    }
+    if (!state.settingsHydrated) forgetBeforeHydration(modelId, keys);
     patch.paramsByModel = withoutRememberedModelKeys(state.paramsByModel, modelId, keys);
   } else if (modelId && hasKeys(remembered)) {
     keepEditedSamplingFromForget(state, modelId, remembered);

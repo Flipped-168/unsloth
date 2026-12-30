@@ -65,6 +65,7 @@ import {
 import { isHiddenModelId } from "@/features/hub/lib/hidden-models";
 // eslint-disable-next-line no-restricted-imports -- Avoid the hub barrel's React and download-manager exports.
 import {
+  modelDisplayName,
   pinnedCheckpoint,
   servedCheckpoint,
 } from "@/features/hub/lib/model-identity";
@@ -114,7 +115,7 @@ function userTexts(
     .map((message) => messageText(message.content));
 }
 import { endBrowserAgentRun } from "@/features/browser/agent/agent-store";
-import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
+import { browserAgentToolsForTurn, noteBrowserToolsOffered } from "@/features/browser/agent/tools";
 import { type SideChatMessage, sentTokens, sideChatTurns, withLongerFiles } from "../lib/side-chat";
 import { taskListTools } from "../lib/task-list";
 import { computerUseAsk } from "@/features/computer-use/summary";
@@ -150,7 +151,7 @@ import {
 } from "../mcp-apps/mcp-ui";
 import { isMcpToolName } from "../utils/mcp-tool-name";
 import { parseNetworkRequest } from "../utils/network-request";
-import { userTypedHost } from "../utils/typed-sites";
+import { messageAllowing } from "../utils/typed-sites";
 import { userMessageIdRequestField } from "../utils/rewind";
 import {
   type McpImage,
@@ -190,6 +191,7 @@ import {
 import {
   adoptPreStreamRunReservation,
   findPreStreamRunReservation,
+  pickerOfPreStreamRun,
   preStreamRunThreadIdsForAdapter,
   releasePreStreamRunForThreadIds,
   releasePreStreamRunReservation,
@@ -207,7 +209,7 @@ import {
   localCompactionTrigger,
 } from "../utils/auto-compaction";
 import { tabCloseRunFields } from "../utils/keep-running-when-tab-closed";
-import { requestHoldsPaste } from "../utils/pasted-text";
+import { requestHoldsPaste, splitInlinePastes } from "../utils/pasted-text";
 import {
   chatAutoCompactPercent,
   localAutoCompactPercent,
@@ -234,7 +236,8 @@ import {
   consumeQueuedChatRunSettings,
   snapshotQueuedChatRunSettings,
 } from "../utils/queued-chat-run-settings";
-import { persistChatModelSelection } from "../utils/chat-model-selection-persistence";
+import { persistChatModelSelection, unsentChatId } from "../utils/chat-model-selection-persistence";
+import { afterModelWait, awaitsLocalPick, keepsConnectedModel, runtimeForPick, unsavedChat, type LocalPick } from "../utils/local-pick";
 import {
   mergeQueuedModelCapabilities,
   type QueuedModelCapabilities,
@@ -340,12 +343,15 @@ import {
   resolveInferenceCheckpointId,
   tryAdoptServerActiveModel,
 } from "../lib/apply-inference-status-to-store";
-import { isSpeechOnlyStatus } from "../lib/speech-only-status";
+import { isDisplacedChatSelection } from "../lib/displaced-chat-model";
+import { isIdleUnloadedStatus, isSpeechOnlyStatus } from "../lib/speech-only-status";
 import {
   beginServerModelWait,
   statusPollSignal,
 } from "../lib/server-model-wait";
+import { pollSignal, withAbort } from "@/features/hub/lib/abort-signals";
 import {
+  readIdleUnloadArmed,
   syncInferenceStatusToStore,
   syncModelCapabilities,
 } from "../hooks/use-chat-model-runtime";
@@ -413,6 +419,7 @@ import {
   flushPendingChatSettings,
   codeToolsOn,
   withChatOwnedSettings,
+  loadedModelParams,
   withDeepResearchSpent,
   withLoadedModelOverrides,
   withModelMemory,
@@ -492,6 +499,7 @@ import {
   readLastLocalModelLoad,
   recordLastLocalModelLoad,
   type LastLocalModelKind,
+  type LastLocalModelLoad,
 } from "../utils/last-local-model-load";
 import {
   failureLabelFor,
@@ -632,6 +640,7 @@ import {
   ChatGenerationStalledError,
   chatGenerationStopPlan,
   isLegacyFallbackChatGenerationAdmissionError,
+  isRequestNotStoredError,
   type ChatGenerationRun,
   type ChatGenerationStatus,
   createChatGenerationRunUntilAbort,
@@ -639,7 +648,12 @@ import {
   followChatGenerationRun,
   supportsChatGenerationRuns,
 } from "./chat-generation-api";
-import { isDurableRunCandidate, turnRequiresLegacyStream } from "./durable-gate";
+import {
+  isDurableRunCandidate,
+  noteRequestNotStored,
+  requestIsNotStored,
+  turnRequiresLegacyStream,
+} from "./durable-gate";
 import {
   forgetPageBoundReply,
   stopRepliesWaitingOnThisPage,
@@ -2742,7 +2756,7 @@ export async function buildLocalTokenCountExtras(
     userTexts(messages),
     toolsEnabled || mcpEnabledForChat || ragOn,
   );
-  const browserTools = browserAgentToolsForTurn();
+  const browserTools = browserAgentToolsForTurn(threadId);
   const computerTools = computerUseToolsForTurn();
   const localMediaTools = localMediaToolsForTurn({
     ...state,
@@ -2786,7 +2800,7 @@ export async function buildLocalTokenCountExtras(
       ...localMediaTools,
       ...taskListTools(codeToolsEnabled || browserTools.length > 0),
       ...askUserTool(),
-      ...connectAppTool(codeToolsEnabled || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(messages)),
+      ...connectAppTool(codeToolsEnabled || toolsEnabled || mcpEnabledForChat),
     ],
     mcp_enabled: mcpEnabledForChat,
     ...mcpServerScope(threadId, state.mcpChatServerIds),
@@ -3058,7 +3072,8 @@ function waitForModelReady(abortSignal?: AbortSignal): Promise<void> {
         reject(abortSignal.reason ?? new DOMException("Aborted", "AbortError"));
         return;
       }
-      if (!useChatRuntimeStore.getState().modelLoading) {
+      const state = useChatRuntimeStore.getState();
+      if (!(state.modelLoading || awaitsLocalPick(state))) {
         resolve();
         return;
       }
@@ -3067,6 +3082,53 @@ function waitForModelReady(abortSignal?: AbortSignal): Promise<void> {
     check();
   });
 }
+
+// Retry reuses the user message, but New chat can restore its connected default.
+const refusedMessageIntents = new Map<string, number>();
+
+function refuseToSend(chatIds: (string | null | undefined)[], pick: LocalPick | null): never {
+  const { activeThreadId, activeThreadEpoch, clearCheckpoint, params } = useChatRuntimeStore.getState();
+  // Otherwise Retry would send it to the connected model.
+  if (isExternalModelId(params.checkpoint) && chatIds.includes(activeThreadId ?? unsentChatId(activeThreadEpoch))) {
+    clearCheckpoint({ persist: false, preserveChatRuns: true });
+  }
+  const reason = pick?.state === "failed" ? `${modelDisplayName(pick.id)} did not load` : "no local model is loaded";
+  throw new Error(`Not sent: ${reason}. Pick a model, then press Retry.`);
+}
+
+async function localModelIsGone(
+  { params: { checkpoint }, activeGgufVariant, activeNativePathToken, loadedModels, loras, modelLoading }: ChatRuntimeState,
+  signal: AbortSignal,
+): Promise<boolean> {
+  if (!checkpoint || modelLoading || isExternalModelId(checkpoint)) return false;
+  // The reload cannot find these again.
+  if (activeNativePathToken || isNpuModelId(checkpoint) || loras.some((lora) => lora.id === checkpoint)) return false;
+  if (isDisplacedChatSelection(checkpoint, activeGgufVariant)) return false;
+  const limit = pollSignal(signal, 1_000);
+  try {
+    const status = await withAbort(
+      getInferenceStatus(limit.signal, servedCheckpoint(loadedModels, checkpoint, activeGgufVariant)),
+      limit.signal,
+    );
+    // `yours: false`: another account's model, which a message must not push out.
+    if (status.loading?.length || status.yours === false) return false;
+    if (
+      status.active_model &&
+      !isSpeechOnlyStatus(status) &&
+      !isTranslationHeldSlot(status.active_model, checkpoint)
+    ) {
+      return false;
+    }
+    // After an idle unload the server loads the model again by itself.
+    return !isIdleUnloadedStatus(status, await withAbort(readIdleUnloadArmed(), limit.signal));
+  } catch {
+    return false;
+  } finally {
+    limit.dispose();
+  }
+}
+
+let lastReload: ReloadedModel | null = null;
 
 const MAX_AUTO_LOAD_ATTEMPTS = 3;
 // Preflight failures use no load attempt, so cap them too.
@@ -3160,7 +3222,8 @@ type QueuedResolvedModelRuntime = {
   modelCapabilities: QueuedModelCapabilities | null;
   sampling?: Partial<Pick<InferenceParams, RecommendedSamplingKey>>;
   samplingThreadId?: string | null;
-  samplingReasoningEnabled?: boolean;
+  samplingReasoningEnabled: boolean;
+  modelParams?: InferenceParams;
 };
 
 type ChatRuntimeState = ReturnType<typeof useChatRuntimeStore.getState>;
@@ -3366,6 +3429,7 @@ function queuedResolvedModelFromStore(
       ) ?? undefined,
     samplingThreadId: state.activeThreadId,
     samplingReasoningEnabled: state.reasoningAlwaysOn || state.reasoningEnabled,
+    modelParams: loadedModelParams(state.params),
     modelCapabilities: activeModel
       ? {
           isVision: activeModel.isVision,
@@ -3387,14 +3451,18 @@ type AutoLoadOptions = {
   skipAdoptServerModel?: boolean;
   preserveVisibleSettings?: boolean;
   captureResolvedRuntime?: (runtime: QueuedResolvedModelRuntime) => void;
+  reloading?: ReloadedModel | null;
   abortSignal?: AbortSignal;
 };
 
+type ReloadedModel = LastLocalModelLoad & { reasoningEnabled: boolean };
+
 function autoLoadReasoningEnabled(
-  loadResp: LoadModelResponse,
+  loadResp: LoadModelResponse | InferenceStatusResponse,
   modelId: string,
   loadPath = modelId,
   catalogId?: string,
+  reloading?: ReloadedModel | null,
 ): boolean {
   const supportsReasoning = loadResp.supports_reasoning ?? false;
   return resolveReasoningEnabledOnLoad({
@@ -3405,8 +3473,10 @@ function autoLoadReasoningEnabled(
       pinnedReasoningEnabled(loadPath) ??
       pinnedReasoningEnabled(modelId) ??
       pinnedReasoningEnabled(catalogId),
-    reloadingSameModel: false,
-    previousEnabled: false,
+    reloadingSameModel: [loadPath, modelId, catalogId].some(
+      (id) => id && reloading && normalizeTarget(id) === normalizeTarget(reloading.id),
+    ),
+    previousEnabled: reloading?.reasoningEnabled ?? false,
     reasoningDefault: reasoningDefaultOnLoad(modelId, supportsReasoning),
   });
 }
@@ -4057,7 +4127,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
   const hfToken = store.hfToken || null;
   const trustRemoteCode = store.params.trustRemoteCode ?? false;
   const specSettings = resolveSpeculativeSettingsForLoad();
-  const lastLoaded = await readLastLocalModelLoad(options?.abortSignal);
+  const lastLoaded = options?.reloading ?? (await readLastLocalModelLoad(options?.abortSignal));
   let autoLoadToastDismissed = false;
   const toastId = toast.message("Loading a model…", {
     description: lastLoaded
@@ -4457,6 +4527,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         loadedModelId,
         modelPath,
         candidate.id,
+        options?.reloading,
       );
       noteLoadedModelReasoningMode(loadedModelId, reasoningEnabled, true);
       useChatRuntimeStore.setState({
@@ -4675,7 +4746,8 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
     const wantedVariant = lastLoaded?.ggufVariant ?? null;
     const attempts = [
       ...(wantedVariant ? [...remembered].map((source) => ({ source, exactVariant: true })) : []),
-      ...sources.map((source) => ({ source, exactVariant: false })),
+      // Another model must not answer for the one the chat shows.
+      ...(options?.reloading ? [...remembered] : sources).map((source) => ({ source, exactVariant: false })),
     ];
     const candidateResolvedFor = new Set<string>();
     for (const { source, exactVariant } of attempts) {
@@ -4794,7 +4866,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       };
     }
 
-    if (inventoryIncomplete) {
+    if (inventoryIncomplete || options?.reloading) {
       toast.dismiss(toastId);
       return { loaded: false, blockedByTrustRemoteCode: false };
     }
@@ -4967,7 +5039,11 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
   }
 }
 
-async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal): Promise<{
+async function resolveQueuedEmptyLocalModel(
+  abortSignal: AbortSignal,
+  connectedPicked: () => boolean,
+  reloading?: ReloadedModel | null,
+): Promise<{
   loaded: boolean;
   blockedByTrustRemoteCode: boolean;
   loadFailureReported?: boolean;
@@ -4982,7 +5058,15 @@ async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal): Promise<{
 
   try {
     abortSignal.throwIfAborted();
-    const visibleState = useChatRuntimeStore.getState();
+    let visibleState = useChatRuntimeStore.getState();
+    if (!visibleState.params.checkpoint) {
+      const result = await autoLoadSmallestModel({ abortSignal, reloading });
+      visibleState = useChatRuntimeStore.getState();
+      // Opening another chat can select its connected model meanwhile, so look on beside it.
+      if (!result.loaded || !isExternalModelId(visibleState.params.checkpoint) || connectedPicked()) {
+        return { ...result, modelRuntime: result.loaded ? queuedResolvedModelFromStore(visibleState) : null };
+      }
+    }
     if (isExternalModelId(visibleState.params.checkpoint)) {
       // Hold the lease: a failed read doesn't prove the server empty.
       const settled = await waitForSettledServerStatus({ abortSignal });
@@ -5011,6 +5095,7 @@ async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal): Promise<{
             supportsTools: status.supports_tools ?? false,
             supportsReasoning: status.supports_reasoning ?? false,
             reasoningAlwaysOn: status.reasoning_always_on ?? false,
+            samplingReasoningEnabled: autoLoadReasoningEnabled(status, checkpoint),
             ...reasoningCapsFromLoad(status),
             supportsPreserveThinking:
               status.supports_preserve_thinking ?? false,
@@ -5069,20 +5154,10 @@ async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal): Promise<{
       return { ...result, modelRuntime };
     }
 
-    if (visibleState.params.checkpoint) {
-      return {
-        loaded: true,
-        blockedByTrustRemoteCode: false,
-        modelRuntime: queuedResolvedModelFromStore(visibleState),
-      };
-    }
-
-    const result = await autoLoadSmallestModel({ abortSignal });
     return {
-      ...result,
-      modelRuntime: result.loaded
-        ? queuedResolvedModelFromStore(useChatRuntimeStore.getState())
-        : null,
+      loaded: true,
+      blockedByTrustRemoteCode: false,
+      modelRuntime: queuedResolvedModelFromStore(visibleState),
     };
   } finally {
     useChatRuntimeStore.getState().endModelLoading(lifecycleLease);
@@ -5198,6 +5273,11 @@ async function deepResearchRunSettings(
           autoinject_min_score: runtime.ragAutoInjectMinScore,
         }
       : undefined;
+  const texts = userTexts(messages);
+  const latest = splitInlinePastes(texts.at(-1) ?? "");
+  const inlinePastes = researchExternalSelection ? [] : latest
+    .filter((part) => part.pasted)
+    .map((part) => part.text.trim());
   return {
     inferenceRequest,
     ...(researchInstructions ? { instructions: researchInstructions } : {}),
@@ -5213,7 +5293,8 @@ async function deepResearchRunSettings(
       blockedDomains: [...runtime.researchWebsitePolicy.blockedDomains],
     },
     ...tabCloseRunFields(runtime.keepRunningWhenTabClosed),
-    ...(requestHoldsPaste(userTexts(messages)) ? { pastedText: true } : {}),
+    ...(requestHoldsPaste(texts, latest) ? { pastedText: true } : {}),
+    ...(inlinePastes.length ? { inlinePastes: [...new Set(inlinePastes)] } : {}),
   };
 }
 
@@ -5287,7 +5368,10 @@ export function createOpenAIStreamAdapter(
     }) {
       // Before any await: a pick during admission is newer than this send's model.
       const runModelIntentAtStart = persistChatModelSelection.intent();
-      const draftEpoch = useChatRuntimeStore.getState().draftEpoch;
+      const current = useChatRuntimeStore.getState();
+      const { draftEpoch } = current;
+      const { activeThreadId: shownThreadId, activeThreadEpoch, localPick: pickAtSend } =
+        pickerOfPreStreamRun(preStreamRunThreadIdsForAdapter(unstable_threadId, current.activeThreadId)) ?? current;
       const authEpoch = getAuthSessionEpoch();
       // Before any await: another chat may be on screen by then.
       const besideProjectIdAtSend =
@@ -5422,6 +5506,30 @@ export function createOpenAIStreamAdapter(
       if (queuedRunSettings) {
         runtime = { ...runtime, ...queuedRunSettings };
       }
+      let reloading: ReloadedModel | null = null;
+      if (!options.pairId && (await localModelIsGone(runtime, abortSignal))) {
+        const { activeGgufVariant: ggufVariant, params: { checkpoint } } = runtime;
+        const live = useChatRuntimeStore.getState();
+        if (live.params.checkpoint === checkpoint && live.activeGgufVariant === ggufVariant && !live.modelLoading) {
+          lastReload = {
+            id: checkpoint,
+            kind: live.loadedIsGguf ? "gguf" : "model",
+            ggufVariant,
+            reasoningEnabled: live.reasoningEnabled,
+          };
+          reloading = lastReload;
+          live.clearCheckpoint({ preserveChatRuns: true });
+        }
+        // Another message can be reloading it already. A model picked meanwhile must not answer.
+        if (!live.params.checkpoint && lastReload?.id === checkpoint && lastReload.ggufVariant === ggufVariant) {
+          reloading = lastReload;
+        }
+        if (reloading) {
+          runtime = { ...runtime, params: { ...runtime.params, checkpoint: "" } };
+          if (queuedRunSettings) queuedRunSettings.params = runtime.params;
+        }
+      }
+      abortSignal.throwIfAborted();
       const threadAlreadyResearched = Boolean(
         resolvedThreadId &&
           useResearchRunStore.getState().claimedThreadIds[resolvedThreadId],
@@ -5452,7 +5560,7 @@ export function createOpenAIStreamAdapter(
             ReturnType<typeof resolveQueuedEmptyLocalModel>
           >;
           try {
-            resolution = await resolveQueuedEmptyLocalModel(transitionSignal);
+            resolution = await resolveQueuedEmptyLocalModel(transitionSignal, connectedPickedSince, reloading);
           } catch (error) {
             throw error;
           }
@@ -5668,7 +5776,7 @@ export function createOpenAIStreamAdapter(
         !options.pairId &&
         !options.side &&
         (options.modelType === undefined || options.modelType === "base");
-      const browserTools = browserAgentToolsForTurn();
+      const browserTools = browserAgentToolsForTurn(resolvedThreadId);
       const computerTools = computerUseToolsForTurn();
       const stepwiseTools = browserTools.length > 0 || computerTools.length > 0;
       const toolConfirmationIdsByBackendId = new Map<string, string>();
@@ -5711,10 +5819,20 @@ export function createOpenAIStreamAdapter(
           store.clearPendingImageEditReference();
         }
       };
-      // Waits below let the user open another chat, whose settings fill the store.
+      const bringsItsModel = Boolean(queuedRunSettings || options.pairId);
+      const sharesPicker = Boolean(options.side) || (startsChat && shownThreadId === null);
+      const chatIds = [resolvedThreadId ?? null, ...(sharesPicker ? [shownThreadId, unsentChatId(activeThreadEpoch)] : [])];
+      const connectedPickedSince = () =>
+        chatIds.some(
+          (id) => id && isExternalModelId(persistChatModelSelection.supersededBy(id, runModelIntentAtStart)?.modelId),
+        );
+      const besideNewChat = Boolean(options.side) && shownThreadId === null;
+      const readChat = async () => (await readThreadRecord?.()) ?? unsavedChat(resolvedThreadId, creationClaim, besideNewChat);
+      const loading = runtime.modelLoading || awaitsLocalPick(runtime);
       const runtimeAtSend = runtime;
       const chatOwnedAtSend = withChatOwnedSettings(runtime);
-      if (runtime.modelLoading) {
+      const waits = loading && (bringsItsModel || !keepsConnectedModel(runtime, chatIds, await readChat()));
+      if (waits) {
         toast.info("Waiting for model to finish loading…");
         try {
           await waitForModelReady(abortSignal);
@@ -5724,12 +5842,21 @@ export function createOpenAIStreamAdapter(
         }
       }
 
-      if (!runtime.params.checkpoint) {
+      const { localPick: lastPick, params: { checkpoint: selectedNow } } = useChatRuntimeStore.getState();
+      const pick = lastPick === pickAtSend ? null : lastPick;
+      const { mayUseConnected, pickMissed } = afterModelWait({
+        pick,
+        selectedAtSend: runtime.params.checkpoint,
+        waited: waits,
+        chatIds,
+        chat: pick && (await readChat()),
+      });
+      if (!runtime.params.checkpoint && !(mayUseConnected && isExternalModelId(selectedNow))) {
         let resolution: Awaited<
           ReturnType<typeof resolveQueuedEmptyLocalModel>
         >;
         try {
-          resolution = await resolveQueuedEmptyLocalModel(abortSignal);
+          resolution = await resolveQueuedEmptyLocalModel(abortSignal, connectedPickedSince, reloading);
         } catch (error) {
           clearSelectedImageEditReference();
           throw error;
@@ -5840,6 +5967,30 @@ export function createOpenAIStreamAdapter(
                 liveRuntime,
               );
       runtime = withChatFullAccess(runtime, liveRuntime.chatFullAccessGrants, resolvedThreadId);
+      const userId = rawMessages.at(-1)?.id;
+      const refusedAt = userId ? refusedMessageIntents.get(userId) : undefined;
+      const connectedPicked = refusedAt === undefined
+        ? mayUseConnected || connectedPickedSince()
+        : chatIds.some((id) => id && persistChatModelSelection.supersededBy(id, refusedAt)?.modelId === runtime.params.checkpoint);
+      const isUnpicked = ({ params: { checkpoint } }: ChatRuntimeState) =>
+        !connectedPicked && !bringsItsModel && isExternalModelId(checkpoint);
+      const found = queuedEmptyModelRuntime;
+      const loaded = found
+        ? {
+            ...runtimeAtSend,
+            ...found,
+            reasoningEnabled: found.samplingReasoningEnabled,
+            params: found.modelParams ?? { ...runtimeAtSend.params, checkpoint: found.checkpoint },
+            models: mergeQueuedModelCapabilities(runtimeAtSend.models, found.checkpoint, found.modelCapabilities),
+          }
+        : pick && runtimeForPick(pick);
+      if (loaded && isUnpicked(runtime)) {
+        runtime = withChatFullAccess(
+          withLoadedModelOverrides(withRunThreadScopedSettings(loaded, chatOwnedAtSend), loaded),
+          liveRuntime.chatFullAccessGrants,
+          resolvedThreadId,
+        );
+      }
       // Single chat also runs as "base", so require pairId.
       const comparePane = options.pairId ? options.modelType : undefined;
       runtime = withComparePaneQwenSampling(
@@ -5861,11 +6012,13 @@ export function createOpenAIStreamAdapter(
       });
       let speakerModelMeta: Awaited<ReturnType<typeof speakerModelRun>>["meta"];
       let speakerServedModel: string | undefined;
+      let speakerUsesOwnModel = false;
       if (characterTurn && !options.pairId) {
         const speaking = await speakerModelRun(characterTurn, runtime, abortSignal, chatThinking);
         runtime = speaking.runtime;
         speakerModelMeta = speaking.meta;
         speakerChatModel = speaking.chatModel;
+        speakerUsesOwnModel = Boolean(speaking.chatModel || speaking.matchedAssignment);
         speakerServedModel = speaking.served;
       } else if (!options.pairId) {
         await restoreDisplacedChatModel(
@@ -5874,6 +6027,12 @@ export function createOpenAIStreamAdapter(
           abortSignal,
         );
       }
+      if (!speakerUsesOwnModel && (isUnpicked(runtime) || (pickMissed && !bringsItsModel))) {
+        clearSelectedImageEditReference();
+        if (userId) refusedMessageIntents.set(userId, runModelIntentAtStart);
+        refuseToSend(chatIds, pick);
+      }
+      if (userId && refusedAt !== undefined) refusedMessageIntents.delete(userId);
       const { params } = runtime;
       if (
         options.pairId &&
@@ -7881,7 +8040,7 @@ export function createOpenAIStreamAdapter(
                       ...(webFetchEnabledForThisTurn ? ["web_fetch"] : []),
                       ...hostedCodeToolsForThisTurn,
                       ...askUserTool(!options.pairId),
-                      ...(options.pairId ? [] : connectAppTool(studioLocalCodeTools.length > 0 || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(outboundMessages))),
+                      ...(options.pairId ? [] : connectAppTool(studioLocalCodeTools.length > 0 || toolsEnabled || mcpEnabledForChat)),
                     ],
                     mcp_enabled: mcpEnabledForChat,
                     ...mcpServerScope(resolvedThreadId, runtime.mcpChatServerIds, createImageServerId, mcpPillOn),
@@ -8114,7 +8273,7 @@ export function createOpenAIStreamAdapter(
                     ...localMediaTools,
                     ...taskListTools(codeToolsEnabled || browserTools.length > 0),
                     ...askUserTool(!options.pairId),
-                    ...(options.pairId ? [] : connectAppTool(codeToolsEnabled || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(outboundMessages))),
+                    ...(options.pairId ? [] : connectAppTool(codeToolsEnabled || toolsEnabled || mcpEnabledForChat)),
                   ],
                   mcp_enabled: mcpEnabledForChat,
                   ...mcpServerScope(resolvedThreadId, runtime.mcpChatServerIds, createImageServerId, mcpPillOn),
@@ -8206,9 +8365,14 @@ export function createOpenAIStreamAdapter(
                 runtime.loadedContextLength ??
                 (params.maxSeqLength || null));
             await ThreadAutosaveHandle.awaitFirstSave(resolvedThreadId);
+            const browserTurn = turnRequiresLegacyStream(requestPayload);
+            if (resolvedThreadId && browserTurn) noteBrowserToolsOffered(resolvedThreadId);
             if (generationDecision === "pending") {
               // Keyed on `enabled_tools`, never `requestPayload.tools`: see durable-gate.ts.
-              if (turnRequiresLegacyStream(requestPayload)) {
+              if (
+                browserTurn ||
+                requestIsNotStored(resolvedThreadId!, requestPayload)
+              ) {
                 generationDecision = "legacy";
               } else {
                 const admission = explicitStopSignal(runSignal);
@@ -8246,6 +8410,9 @@ export function createOpenAIStreamAdapter(
                   } catch (error) {
                     if (!isLegacyFallbackChatGenerationAdmissionError(error)) {
                       throw error;
+                    }
+                    if (isRequestNotStoredError(error)) {
+                      noteRequestNotStored(resolvedThreadId!, requestPayload);
                     }
                     generationDecision = "legacy";
                     // Release now: a lingering claim would let the cap fire on a checkpoint-only stream.
@@ -8358,7 +8525,7 @@ export function createOpenAIStreamAdapter(
                       servedContextLength,
                       kvCacheHint,
                       runtime.keepRunningWhenTabClosed === true &&
-                        !turnRequiresLegacyStream(requestPayload)
+                        !browserTurn
                         ? { resumable: resumableLegacyStream(cancelId) }
                         : undefined,
                     ),
@@ -8813,14 +8980,18 @@ export function createOpenAIStreamAdapter(
                 if (toolEvent.type === "tool_output" && toolEvent.network_request) {
                   const id = resolveToolPartId((toolEvent.tool_call_id as string) || "");
                   const request = parseNetworkRequest(toolEvent.network_request);
-                  if (
-                    request?.kind === "website" &&
-                    userTypedHost(request.host, survivingMessages)
-                  ) {
-                    void resolveNetworkRequest(request.sessionId, request.id, "allow").catch(
-                      () => undefined,
-                    );
-                  } else if (id && request !== undefined) {
+                  if (request?.kind === "website") {
+                    const source = messageAllowing(request.host, survivingMessages);
+                    if (
+                      source &&
+                      (await resolveNetworkRequest(
+                        request.sessionId, request.id, "allow", false, source.id,
+                      ).catch(() => false))
+                    ) {
+                      continue;
+                    }
+                  }
+                  if (id && request !== undefined) {
                     useChatRuntimeStore.getState().setToolNetworkRequest(
                       id,
                       request,
