@@ -1402,6 +1402,14 @@ def commit_listing(repo_id: str, hf_token: HfTokenArg, commit: str) -> Optional[
     return (_commit_listings.get() or {}).get((repo_id, _token_fingerprint(hf_token), commit))
 
 
+def scoped_repo_files(repo_id: str, hf_token: HfTokenArg) -> Optional[list]:
+    """Files with sizes if this request already read them in full; never asks the Hub."""
+    scope = _hub_model_info_scope.get() or {}
+    info, _rejected = scope.get((repo_id, _token_fingerprint(hf_token)), (None, False))
+    files = getattr(info, "siblings", None)
+    return files if files and len(files) <= _MAX_COMPLETE_LISTING else None
+
+
 def scoped_paths_info(repo_id: str, hf_token: HfTokenArg, commit: str, paths: list) -> list:
     scope = _hub_model_info_scope.get() or {}
     info, _rejected = scope.get((repo_id, _token_fingerprint(hf_token)), (None, False))
@@ -2724,8 +2732,15 @@ from utils.models.drafters import (  # noqa: E402
 from utils.models.drafters import (  # noqa: E402
     dspark_preference_key as _drafters_dspark_preference_key,
 )
-from utils.paths.path_utils import is_appledouble_metadata
-from utils.scan_listing import folder_entries, relative_name, scan_is_dir, scan_stat, tree_entries  # noqa: E402
+from utils.paths.path_utils import is_appledouble_metadata, names_own_place
+from utils.scan_listing import (  # noqa: E402
+    folder_entries,
+    relative_name,
+    scan_is_dir,
+    scan_stat,
+    scan_text,
+    tree_entries,
+)
 
 
 def dspark_preference_key(name: str) -> Tuple[int, int, str]:
@@ -3387,16 +3402,17 @@ def _iter_hf_cache_snapshots(repo_id: str, cache_dir: Optional[str | Path] = Non
 
 
 def _list_gguf_variants_from_hf_cache(repo_id: str) -> Optional[tuple[list[GgufVariantInfo], bool]]:
-    """Scan older snapshots too: a projector-only newest one must not hide quants."""
+    """Quants and projector may sit in different snapshots: one commit downloaded after the other."""
+    from core.inference.llama_cpp import _cached_gguf_snapshots
+
+    found: list[GgufVariantInfo] = []
     any_vision = False
-    for snap in _iter_hf_cache_snapshots(repo_id):
+    for snap in _cached_gguf_snapshots(repo_id):
         variants, has_vision = list_local_gguf_variants(str(snap))
-        any_vision = any_vision or has_vision
-        if variants:
-            return variants, any_vision
-    if any_vision:
-        return [], True
-    return None
+        found, any_vision = found or variants, any_vision or has_vision
+        if found and any_vision:
+            break
+    return (found, any_vision) if found or any_vision else None
 
 
 def list_gguf_variants(
@@ -3719,13 +3735,10 @@ def _main_gguf_rel_files(folder: Path) -> list[str]:
 
 
 def _hf_cache_main_gguf_files(repo_id: str, *, every_snapshot: bool = False) -> list[str]:
+    from core.inference.llama_cpp import _cached_gguf_snapshots
+
     found: list[str] = []
-    if every_snapshot:
-        from core.inference.llama_cpp import _cached_gguf_snapshots
-        snapshots = _cached_gguf_snapshots(repo_id)
-    else:
-        snapshots = _iter_hf_cache_snapshots(repo_id)
-    for snap in snapshots:
+    for snap in _cached_gguf_snapshots(repo_id):
         rel_files = _main_gguf_rel_files(snap)
         if rel_files and not every_snapshot:
             return rel_files
@@ -4053,7 +4066,7 @@ def clef_files_kind(has) -> Optional[str]:
 
 def is_d1_folder(folder: Path) -> bool:
     try:
-        config = json.loads((folder / "config.json").read_text(encoding = "utf-8"))
+        config = json.loads(scan_text(folder / "config.json"))
     except (OSError, ValueError):
         return False
     if not isinstance(config, dict):
@@ -4092,7 +4105,7 @@ def decision_layout(
         folder = Path(normalize_path(model_name))
         # Subfolder first, as on the Hub; request validation later refuses an escaping one.
         nested = None
-        if subfolder and not Path(subfolder).is_absolute() and ".." not in Path(subfolder).parts:
+        if subfolder and not names_own_place(subfolder) and ".." not in Path(subfolder).parts:
             nested = _folder_decision_layout(folder / subfolder)
         return nested or _folder_decision_layout(folder)
     from utils.utils import hf_cache_snapshot_dir, hf_env_offline
@@ -5166,13 +5179,18 @@ class ModelConfig:
                     )
                     if verified_file is None:
                         # Only a complete live listing proves absence; reject before unloading.
-                        try:
-                            from huggingface_hub import list_repo_files
-                            repo_files = call_with_anonymous_retry(
-                                lambda token: list_repo_files(identifier, token = token), hf_token
-                            )
-                        except Exception:
-                            repo_files = None
+                        repo_files = [
+                            f.rfilename for f in scoped_repo_files(identifier, hf_token) or ()
+                        ]
+                        if not _gguf_files_for_variant(repo_files, variant):
+                            try:
+                                from huggingface_hub import list_repo_files
+                                repo_files = call_with_anonymous_retry(
+                                    lambda token: list_repo_files(identifier, token = token),
+                                    hf_token,
+                                )
+                            except Exception:
+                                repo_files = None
                         if repo_files and not _gguf_files_for_variant(repo_files, variant):
                             available = ", ".join(v.quant for v in variants)
                             raise ValueError(

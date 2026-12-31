@@ -196,6 +196,8 @@ class VideoFamily:
     # A valid frame count is k*frame_step + frame_offset.
     default_steps: int = 40
     default_guidance: float = 4.0
+    # Used when a guided request names no negative prompt.
+    default_negative_prompt: Optional[str] = None
     default_num_frames: int = 121
     default_fps: int = 24
     fps_range: Optional[tuple[int, int]] = None
@@ -374,9 +376,11 @@ def local_cosmos3_pipeline_family(path: Optional[str]) -> Optional[str]:
     import json
     from pathlib import Path
 
+    from utils.scan_listing import scan_text
+
     def _read(name: str) -> Optional[dict]:
         try:
-            data = json.loads((Path(str(path)).expanduser() / name).read_text(encoding = "utf-8"))
+            data = json.loads(scan_text(Path(str(path)).expanduser() / name))
         except (OSError, ValueError, TypeError):
             return None
         return data if isinstance(data, dict) else None
@@ -431,6 +435,13 @@ _WAN21_VAE_UNTILED = UntiledVae(bytes_per_latent_pixel = 0.6 * 2**20, output_sca
 # The LTX-2 VAE holds every frame; LTX-2.5 is unmeasured and priced as 2.3.
 _LTX2_VAE_UNTILED = UntiledVae(bytes_per_frame_latent_pixel = 0.11 * 2**20, temporal_scale = 8)
 _WAN_UMT5_TE_PREQUANT = (("fp8", "text_encoder", "unsloth/Wan2.2-TI2V-5B-FP8"),)
+
+# Wan's sample_neg_prompt (wan/configs/shared_config.py), which its own code uses when a request names none.
+_WAN_NEGATIVE_PROMPT = (
+    "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，"
+    "JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，"
+    "形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走"
+)
 
 _FAMILIES: tuple[VideoFamily, ...] = (
     VideoFamily(
@@ -652,11 +663,12 @@ _FAMILIES: tuple[VideoFamily, ...] = (
             "wan-ti2v",
             "wan2.2-ti2v",
             "wan-ti2v-5b",
-            "fastwan2.2-ti2v-5b-fullattn",
+            "fastwan2.2-ti2v-5b",
         ),
         has_audio = False,
         default_steps = 20,
         default_guidance = 5.0,
+        default_negative_prompt = _WAN_NEGATIVE_PROMPT,
         default_num_frames = 121,
         default_fps = 24,
         frame_step = 4,
@@ -958,14 +970,18 @@ _UNSUPPORTED_VIDEO_CHECKPOINTS: tuple[tuple[str, str], ...] = (
         _H3_IMAGE_NOT_VIDEO,
     ),
     (
-        # Only the dense-attention DMD students run, and only as Diffusers repos (video_dmd).
+        # Only the dense-attention DMD students run (video_dmd). Every FastWan2.2-TI2V-5B is one: its maker published no
+        # sparse-attention release of that size. It also loads from a GGUF file.
         r"(?:^|[/\\])(?=[^/\\]*(?<![a-z0-9])fastwan(?![a-z]))"
+        r"(?!(?![^/\\]*(?<![a-z0-9])(?:vsa|qad|lora)(?![a-z0-9]))[^/\\]*(?<![a-z0-9])"
+        r"fastwan-?2-2-ti2v-5b(?:(?![a-z0-9])[^/\\]*gguf|[/\\]*$))"
         r"(?!(?![^/\\]*(?:gguf|safetensors))[^/\\]*(?<![a-z0-9])"
         r"fastwan-?2-(?:2-ti2v-5b-fullattn|1-t2v-1-3b)(?![a-z0-9]))[^/\\]*[/\\]*$",
         "This is a FastVideo FastWan checkpoint Unsloth cannot run faithfully: the sparse-attention releases need "
-        "FastVideo's own attention kernels, and the dense-attention DMD students load only as their Diffusers "
-        "repos. Load FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers or FastVideo/FastWan2.1-T2V-1.3B-Diffusers "
-        "(3-step students) or Wan-AI/Wan2.1-T2V-1.3B-Diffusers instead.",
+        "FastVideo's own attention kernels, and of the dense-attention DMD students only the Diffusers repos and the "
+        "FastWan2.2-TI2V-5B GGUF files load. Load FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers, "
+        "Green-Sky/FastWan2.2-TI2V-5B-FullAttn-GGUF or FastVideo/FastWan2.1-T2V-1.3B-Diffusers (3-step students) or "
+        "Wan-AI/Wan2.1-T2V-1.3B-Diffusers instead.",
     ),
     (
         r"(?:^|[/\\])(?=[^/\\]*(?<![a-z0-9])anyflow(?![a-z]))[^/\\]*[/\\]*$",
@@ -996,9 +1012,29 @@ _UNSUPPORTED_VIDEO_CHECKPOINTS: tuple[tuple[str, str], ...] = (
         "pipeline does not provide, so Unsloth cannot run it. Load a plain Wan2.1 text-to-video "
         "checkpoint instead.",
     ),
+    (
+        r"(?:^|[/\\])unsloth[/\\]+hunyuanvideo-1[-.]5-(?:480|720)p-fp8[/\\]*$",
+        "This repo holds only a shrunk copy of the HunyuanVideo-1.5 transformer in a format Unsloth does not read. "
+        "Load hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-480p_t2v or "
+        "hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-720p_t2v instead.",
+    ),
     # Cosmos3 non-generators are listed here, not on the family rows, so detection names no family for them.
     *_COSMOS3_UNSUPPORTED,
 )
+
+
+_VIDEO_FP8_REPOS: dict[str, tuple[str, Optional[str]]] = {
+    "unsloth/minimax-h3-fp8": ("MiniMaxAI/MiniMax-H3", None),
+    "unsloth/ltx-2.3-fp8": ("unsloth/LTX-2.3-FP8", "ltx-2.3-22b-distilled.safetensors"),
+}
+
+
+def fp8_repo_model(repo_id: Optional[str]) -> Optional[tuple[str, Optional[str]]]:
+    key = (repo_id or "").strip()
+    found = _VIDEO_FP8_REPOS.get(key.lower())
+    if found is None or os.path.exists(os.path.expanduser(key)):
+        return None
+    return found
 
 
 def unsupported_video_checkpoint_reason(
@@ -1664,7 +1700,7 @@ def validate_video_reference_conditioning(
 # (steps, guidance) per variant, matched by substring, most specific first.
 _VIDEO_GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
     # FastWan DMD students: 3 trained timesteps, no CFG; must precede every Wan key.
-    ("fastwan2.2-ti2v-5b-fullattn", 3, 1.0),
+    ("fastwan2.2-ti2v-5b", 3, 1.0),
     ("fastwan2.1-t2v-1.3b", 3, 1.0),
     ("cosmos3-nano", 35, 6.0),
     ("cosmos3-edge", 20, 6.0),

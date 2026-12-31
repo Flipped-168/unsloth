@@ -88,6 +88,7 @@ import {
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
 import { resolveSpeculativeType } from "@/lib/speculative-modes";
 
+import { settleProjectApps } from "./project-apps";
 import { settleChatSkills } from "./project-skills";
 
 const skillsForTools = async (projectId: string | null, messages: Parameters<typeof userTexts>[0]) => {
@@ -286,7 +287,7 @@ import {
   startsNewCodexToolRound,
   type CodexReasoningLedger,
 } from "../codex-reasoning";
-import { type ClaudeSteps, claudeStepFor, withClaudeStep } from "../claude-steps";
+import { type ClaudeSteps, claudeParents, claudeStepFor, withClaudeStep } from "../claude-steps";
 import {
   toolModelNoteTarget,
   toolModelSuffixExtraContent,
@@ -409,7 +410,6 @@ import {
   GPU_LAYERS_AUTO,
   reconcilePersistedGpuIds,
   resolveSpeculativeSettingsForLoad,
-  persistGpuMemoryModeOnLoad,
   localPreserveThinkingField,
   resolvePreserveThinkingOnLoad,
   resolveToolsEnabledOnLoad,
@@ -426,6 +426,7 @@ import {
   localMediaToolsForTurn,
   chatOwnedSamplingKeys,
   noteLoadedModelReasoningMode,
+  openChatTokens,
   chatOwnsReasoningEffort,
   reasoningEffortSaved,
   useChatRuntimeStore,
@@ -583,6 +584,7 @@ import {
   releaseLiveGenerationRun,
   requestParsesThinkTags,
   usageCacheWriteTokens,
+  usageRateDetails,
 } from "../utils/chat-generation-recovery";
 import {
   generateAudio,
@@ -1156,7 +1158,7 @@ function collectTextParts(message: RunMessage): string[] {
     }
   }
 
-  return textParts;
+  return textParts.filter(Boolean);
 }
 
 function collectImageParts(
@@ -3285,6 +3287,7 @@ const VISIBLE_MODEL_RUNTIME_KEYS = [
   "loadedDisableVision",
   "disableVision",
   "loadedVisionDisabledByUser",
+  "loadedVisionNeedsGpu",
   "gpuMemoryMode",
   "loadedGpuMemoryMode",
   "loadedCpuFallback",
@@ -4236,7 +4239,8 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
     // Background auto-load never runs custom code or unsafe files without consent.
     if (
       validation.requires_trust_remote_code ||
-      validation.requires_security_review
+      validation.requires_security_review ||
+      validation.gguf_review
     ) {
       blockedByTrustRemoteCode = true;
       validateFailures += 1;
@@ -4288,7 +4292,6 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
     ) {
       return false;
     }
-    const currentStore = useChatRuntimeStore.getState();
     const modelPath = candidate.loadId ?? candidate.id;
     const failureLabel = failureLabelFor(candidate);
     const readLocal = () =>
@@ -4318,8 +4321,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       pinnedMaxSeqLength: config.maxSeqLength,
       defaultMaxSeqLength: candidate.maxSeqLength,
     });
-    const effectiveGpuMemoryMode =
-      config.gpuMemoryMode ?? currentStore.gpuMemoryMode;
+    const effectiveGpuMemoryMode = config.gpuMemoryMode ?? "auto";
     const effectiveGpuLayers = config.gpuLayers ?? GPU_LAYERS_AUTO;
     const effectiveNCpuMoe = config.nCpuMoe ?? 0;
     if (config.selectedGpuIds != null) {
@@ -4442,6 +4444,8 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       ...nonStackEngineFields(engine),
       hf_token: hfToken,
       max_seq_length: fitMaxSeqLength,
+      open_chat_tokens:
+        candidate.kind === "gguf" ? openChatTokens(useChatRuntimeStore.getState()) : undefined,
       load_in_4bit: engine === "auto" && config.loadIn4bit !== false,
       is_lora: false,
       gguf_variant: candidate.ggufVariant,
@@ -4520,7 +4524,6 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       if (config.speculativeType == null && !candidateIsMlx) {
         saveSpeculativeType(effectiveSpeculativeType);
       }
-      persistGpuMemoryModeOnLoad(loadResp, effectiveGpuMemoryMode);
       const loadedModelId = loadResp.model || requestPath;
       const reasoningEnabled = autoLoadReasoningEnabled(
         loadResp,
@@ -4902,7 +4905,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         spec_draft_n_max: specSettings.specDraftNMax,
         reasoning_budget: -1,
         reasoning_budget_message: "",
-        gpu_memory_mode: rt.gpuMemoryMode,
+        gpu_memory_mode: "auto",
         gpu_layers: GPU_LAYERS_AUTO,
         n_cpu_moe: 0,
         gpu_ids: defaultGpuIds ?? undefined,
@@ -4945,7 +4948,6 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       options?.abortSignal?.throwIfAborted();
       applyAutoLoadRuntimeState(options, () => {
         saveSpeculativeType(specSettings.speculativeType);
-        persistGpuMemoryModeOnLoad(loadResp, rt.gpuMemoryMode);
         const reasoningEnabled = autoLoadReasoningEnabled(loadResp, DEFAULT_CHAT_MODEL_REPO);
         noteLoadedModelReasoningMode(DEFAULT_CHAT_MODEL_REPO, reasoningEnabled, true);
         useChatRuntimeStore
@@ -5388,6 +5390,7 @@ export function createOpenAIStreamAdapter(
         ? creationClaim.projectId
         : (useChatRuntimeStore.getState().activeProjectId ?? null);
       await useChatRuntimeStore.getState().hydratePersistedSettings();
+      await settleProjectApps();
       // The backend reads settings from SQLite, so flush the debounced mirror.
       await flushPendingChatSettings();
       await awaitPendingQwenDefaultsMigration();
@@ -5569,11 +5572,11 @@ export function createOpenAIStreamAdapter(
             if (!resolution.loadFailureReported) {
               toast.error(
                 resolution.blockedByTrustRemoteCode
-                  ? "This model needs custom code approval"
+                  ? "This model needs your approval"
                   : "No model loaded",
                 {
                   description: resolution.blockedByTrustRemoteCode
-                    ? "Select it from the top bar to review and approve its custom code, or pick another model."
+                    ? "Select it from the top bar to review and approve it, or pick another model."
                     : "Pick a model in the top bar, then retry.",
                 },
               );
@@ -5869,11 +5872,11 @@ export function createOpenAIStreamAdapter(
           if (!resolution.loadFailureReported) {
             toast.error(
               resolution.blockedByTrustRemoteCode
-                ? "This model needs custom code approval"
+                ? "This model needs your approval"
                 : "No model loaded",
               {
                 description: resolution.blockedByTrustRemoteCode
-                  ? "Select it from the top bar to review and approve its custom code, or pick another model."
+                  ? "Select it from the top bar to review and approve it, or pick another model."
                   : "Pick a model in the top bar, then retry.",
               },
             );
@@ -6326,6 +6329,7 @@ export function createOpenAIStreamAdapter(
         modelLoaded: imageModelLoaded,
         loadError: runtime.lastModelLoadError,
         visionDisabledByUser: runtime.loadedVisionDisabledByUser,
+        visionNeedsGpu: runtime.loadedVisionNeedsGpu,
         mmprojFallbackReason: runtime.mmprojFallbackReason,
       });
       const dropEarlierImages =
@@ -6407,13 +6411,24 @@ export function createOpenAIStreamAdapter(
               sandboxSessionId && folderSession({ sessionId: sandboxSessionId, folder: projectFolder }),
             )
           : { messages: survivingMessages, sandboxAttachments: [] };
-      let outboundMessages = characterOutbound(characterRun, renderedMessages)
-        .flatMap((message) => {
+      const outboundHistory = characterOutbound(characterRun, renderedMessages);
+      const parents = externalProvider?.providerType === "anthropic"
+        ? await claudeParents(
+            outboundHistory.map((message) => toOpenAIMessages(message, replayReasoning)),
+            externalProvider.id,
+            externalSelection?.modelId ?? params.checkpoint,
+          )
+        : [];
+      const resumesTurn = carriedTurn && outboundHistory.at(-1)?.role === "assistant";
+      const claudeParent = parents[outboundHistory.length - (resumesTurn ? 1 : 0)];
+      let outboundMessages = outboundHistory
+        .flatMap((message, index) => {
+          const saved = (message.metadata as { custom?: Record<string, unknown> } | undefined)?.custom;
           const serialized = toOpenAIMessages(
             message,
             replayReasoning,
             isGeminiApiProviderType(externalProvider?.providerType),
-            externalProvider?.providerType === "anthropic",
+            !!parents[index] && saved?.claudeParent === parents[index],
           );
           const [turn] = serialized;
           if (lonePicture && message.id === lonePicture.id && Array.isArray(turn?.content)) {
@@ -7078,7 +7093,9 @@ export function createOpenAIStreamAdapter(
           readOpenAIResponsesReasoning(carriedTurn?.metadata)?.byToolCall ?? {},
       };
       let codexRoundToolCallIds: string[] = [];
-      let claudeSteps = carriedCustom?.claudeSteps as ClaudeSteps | undefined;
+      let claudeSteps = claudeParent && carriedCustom?.claudeParent === claudeParent
+        ? carriedCustom.claudeSteps as ClaudeSteps | undefined
+        : undefined;
       let contextTruncation: OpenAIChatChunk["context_truncated"];
       let compactionMarkers = carriedCustom?.compactionMarkers as
         | CompactionMarker[]
@@ -7127,6 +7144,7 @@ export function createOpenAIStreamAdapter(
         openaiCodexReasoning: codexReasoningLedger,
         openaiResponsesReasoning: openAIResponsesReasoningLedger,
         claudeSteps,
+        claudeParent,
         contextTruncation,
         compactionMarkers,
         providerCompaction,
@@ -8333,7 +8351,9 @@ export function createOpenAIStreamAdapter(
               );
               if (mcpImage) requestPayload = { ...requestPayload, mcp_image: mcpImage };
               if (createImageGenerator) {
-                requestPayload = withLocalCreateImage(requestPayload, createImageGenerator, useCreateImageStore.getState().askBeforePaid);
+                const { askBeforePaid, generator, generatorBuild } = useCreateImageStore.getState();
+                const build = generator === createImageGenerator ? generatorBuild : null;
+                requestPayload = withLocalCreateImage(requestPayload, createImageGenerator, askBeforePaid, build);
               } else if (createImageServerId !== null) {
                 requestPayload = { ...requestPayload, create_image_server: createImageServerId };
               }
@@ -8401,6 +8421,7 @@ export function createOpenAIStreamAdapter(
                             ) }
                           : {}),
                         ...(characterRun ? { assistantRoleplay: characterRun.replyMeta } : {}),
+                        ...(claudeParent ? { assistantClaudeParent: claudeParent } : {}),
                         ...tabCloseRunFields(
                           runtime.keepRunningWhenTabClosed,
                         ),
@@ -10313,6 +10334,7 @@ export function createOpenAIStreamAdapter(
               openaiCodexReasoning: codexReasoningLedger,
               openaiResponsesReasoning: openAIResponsesReasoningLedger,
               claudeSteps,
+              claudeParent,
               reasoningCheckpoint,
               contextTruncation,
               compactionMarkers,
@@ -10340,6 +10362,7 @@ export function createOpenAIStreamAdapter(
                       : {}),
                     cachedTokens,
                     cacheWriteTokens,
+                    ...usageRateDetails(meta.usage),
                     modelId: params.checkpoint,
                     ...(contextReasoningKey ? { reasoningKey: contextReasoningKey } : {}),
                     ...contextUsageMarkers([
@@ -10507,6 +10530,7 @@ export function createOpenAIStreamAdapter(
               custom: {
                 ...reasoningDurationTracker.metadata(),
                 claudeSteps,
+                claudeParent,
                 contextTruncation,
                 compactionMarkers,
                 providerCompaction,

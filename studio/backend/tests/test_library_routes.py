@@ -264,6 +264,10 @@ def test_rename_favorite_and_folders_are_an_overlay(client):
     assert _items(client)[0][image]["folderId"] is None
     response = client.patch("/api/library/items", json = {"id": image, "folderId": "nope"})
     assert response.status_code == 404
+    for gone in ("upload:gone", "image:gone"):
+        response = client.patch("/api/library/items", json = {"id": gone, "folderId": folder})
+        assert (response.status_code, response.json()["detail"]) == (404, "Item not found")
+        assert gone not in library_db.list_entries()
     inner = _folder(client, "Inner", folder)
     child = _folder(client, "Child", inner)
     for parent in (inner, folder):
@@ -712,9 +716,18 @@ def test_a_picture_says_what_it_was_made_from(client, monkeypatch):
     edit = image_gallery.save(
         Image.new("RGB", (4, 4)), {**meta, "created_at": 2, "sources": sources}
     )["id"]
+    extended = image_gallery.save(
+        Image.new("RGB", (4, 4)), {**meta, "created_at": 3, "workflow": "outpaint"}
+    )["id"]
     media = {key: item["media"] for key, item in _items(client)[0].items()}
     assert not media[f"image:{first}"]["edited"]
     assert (media[f"image:{edit}"]["edited"], media[f"image:{edit}"]["sourceId"]) == (True, first)
+    assert media[f"image:{extended}"]["edited"] and not media[f"image:{extended}"]["sourceId"]
+    assert [media[f"image:{i}"]["hasOriginal"] for i in (first, edit, extended)] == [
+        False,
+        True,
+        False,
+    ]
 
 
 @pytest.mark.parametrize("path", ["/api/library", "/api/library/favorites"])
@@ -808,10 +821,13 @@ def test_generated_audio_and_video_are_listed_and_deleted(client, monkeypatch):
         "durationS": 1,
         "prompt": "A calm sea",
         "promptCut": False,
+        "hasOriginal": False,
         "draft": False,
         "edited": False,
         "workflow": None,
         "sourceId": None,
+        "continuedFrom": None,
+        "joined": False,
     }
     assert (item["archived"], items[f"video:{shelved}"]["archived"]) == (False, True)
     assert _delete(client, f"audio:{audio}") == 200
@@ -910,11 +926,18 @@ def test_a_chat_copy_the_model_changed_is_its_own_file(client, monkeypatch):
     assert Path(copy).read_bytes() == b"edited by the model"
 
 
-def _count_calls(monkeypatch, module, name):
+def _count_calls(
+    monkeypatch,
+    module,
+    name,
+    caller = None,
+):
+    """caller: count only calls from this module, not those of a background thread."""
     real, calls = getattr(module, name), []
 
     def counted(*args, **kwargs):
-        calls.append(args)
+        if caller is None or sys._getframe(1).f_globals["__name__"] == caller.__name__:
+            calls.append(args)
         return real(*args, **kwargs)
 
     monkeypatch.setattr(module, name, counted)
@@ -949,9 +972,10 @@ def test_a_listing_checks_the_chats_of_all_pictures_with_one_read(client, monkey
 
     monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
     _chat_image("One")
-    opened = _count_calls(monkeypatch, studio_db, "get_connection")
+    opened = _count_calls(monkeypatch, studio_db, "get_connection", caller = library)
     assert len(_items(client)[0]) == 1
     for_one = len(opened)
+    assert for_one
     for index in range(4):
         _chat_image(f"More {index}", thread = f"t-more-{index}")
     library.invalidate_listing()

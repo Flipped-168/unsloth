@@ -11423,7 +11423,7 @@ def _host_path_operands(kind: str, text: str) -> "list[tuple[str, bool]]":
         if kind == "python":
             tree, error = _parse_python(text)
             if error is None:
-                found = list(_path_gate._python_path_operands(tree))
+                found = list(_path_gate._python_followed_operands(tree))
         else:
             # Must lex exactly as _reaches_host_paths does.
             for variant, tokens in _host_path_lexings(text):
@@ -12398,32 +12398,42 @@ def _delete_recorded_workspace(project_id: str, workspace: str, root: "str | Non
 
 def collect_orphaned_project_workspaces() -> None:
     """Only pending records; skipped while a tool call is still running there or a chat shows its files."""
-    from storage.studio_db import sandbox_is_referenced_elsewhere
-    for record_id, workspace, root, pending, is_chat in list_orphaned_projects():
-        if not pending:
-            continue
-        try:
-            session = record_id if is_chat else project_session_id(record_id)
-            # The id can be reused by a newer chat or project that now owns the folder.
-            recreated = (
-                _thread_exists(record_id, unknown = True)
-                if is_chat
-                else live_project_owns(record_id, workspace, root)
-            )
-            if recreated:
-                logger.info("Kept %s: it was created again", record_id)
-                continue
-            if not wait_for_sessions_idle([session], timeout = 0.0):
-                continue
-            if sandbox_is_referenced_elsewhere(session):
-                continue
-            if is_chat:
-                remove_session_sandbox(session, delete_files = True)
-            else:
-                _delete_recorded_workspace(record_id, workspace, root)
-            forget_orphaned_project_if_gone(record_id, workspace, root, is_chat)
-        except Exception:  # noqa: BLE001 - a stuck record must not break a delete
-            logger.warning("Could not collect workspace for %s", record_id, exc_info = True)
+    from storage.studio_db import one_reference_scan, sandbox_is_referenced_elsewhere
+
+    records = [
+        (
+            record_id if is_chat else project_session_id(record_id),
+            record_id,
+            workspace,
+            root,
+            is_chat,
+        )
+        for record_id, workspace, root, pending, is_chat in list_orphaned_projects()
+        if pending
+    ]
+    with one_reference_scan([record[0] for record in records]):
+        for session, record_id, workspace, root, is_chat in records:
+            try:
+                # The id can be reused by a newer chat or project that now owns the folder.
+                recreated = (
+                    _thread_exists(record_id, unknown = True)
+                    if is_chat
+                    else live_project_owns(record_id, workspace, root)
+                )
+                if recreated:
+                    logger.info("Kept %s: it was created again", record_id)
+                    continue
+                if not wait_for_sessions_idle([session], timeout = 0.0):
+                    continue
+                if sandbox_is_referenced_elsewhere(session):
+                    continue
+                if is_chat:
+                    remove_session_sandbox(session, delete_files = True)
+                else:
+                    _delete_recorded_workspace(record_id, workspace, root)
+                forget_orphaned_project_if_gone(record_id, workspace, root, is_chat)
+            except Exception:  # noqa: BLE001 - a stuck record must not break a delete
+                logger.warning("Could not collect workspace for %s", record_id, exc_info = True)
 
 
 def finish_workspace_delete_when_idle(
@@ -12664,8 +12674,15 @@ def managed_workdir(session_id: str) -> str:
 
 
 def reply_workdir(session_id: str) -> str:
-    from storage.studio_db import ProjectWorkspaceUnavailableError
+    from storage.studio_db import ProjectWorkspaceUnavailableError, split_import_session
 
+    owner, workspace = split_import_session(session_id)
+    if workspace:
+        root = os.path.realpath(resolve_sandbox_workdir(owner))
+        path = os.path.join(root, workspace)
+        if os.path.realpath(path) != path:
+            raise ProjectWorkspaceUnavailableError(path, OSError("Linked workspace"))
+        return path
     session, named = split_folder_session(session_id)
     if named == "managed":
         return managed_workdir(session)
@@ -15040,9 +15057,11 @@ DEEP_RESEARCH_TOOL = {
 
 ASK_USER_MAX_OPTIONS = 4
 _ASK_USER_OPTION_CHARS = 400
-_ASK_USER_QUESTION_CHARS = 200
+_ASK_USER_QUESTION_CHARS = 800
 _ASK_USER_MULTI_PART = re.compile(
-    r"\n[^\S\n]*(?:[-*\u2022]|\d+[.)])\s|[?\uff1f\u061f].*\n(?s:.*)[?\uff1f\u061f]"
+    r"\n[^\S\n]*\d+[.)]\s"
+    r"|\n[^\S\n]*[-*\u2022]\s(?:.*[?\uff1f\u061f]|(?!(?s:.*)[?\uff1f\u061f]))"
+    r"|[?\uff1f\u061f].*\n(?s:.*)[?\uff1f\u061f]"
 )
 
 # Not in ALL_TOOLS: only the Studio chat can show the card.
@@ -15174,7 +15193,13 @@ def _ask_user_result(arguments: dict) -> str:
     options = ask_user_options(arguments.get("options"))
     if not question:
         return "Error: ask_user needs a short question for the user."
-    if len(question) > _ASK_USER_QUESTION_CHARS or _ASK_USER_MULTI_PART.search(asked):
+    if len(question) > _ASK_USER_QUESTION_CHARS:
+        return (
+            f"Error: ask_user questions can have at most {_ASK_USER_QUESTION_CHARS} characters, "
+            "and this one was not shown. Ask again with one shorter question, or answer without "
+            "asking."
+        )
+    if _ASK_USER_MULTI_PART.search(asked):
         return (
             "Error: ask_user takes one short question, and this one was not shown. "
             "Ask only the most important question, or answer without asking."
@@ -20749,6 +20774,11 @@ def _between_lines(text: str, cut: int) -> int:
     """Moves cut back to the end of a line, sentence or word."""
     if not 0 < cut < len(text) or text[cut] == "\n":
         return cut
+    from ._html_to_md import METADATA_RECORD  # noqa: PLC0415
+
+    line = text.rfind("\n", 0, cut) + 1
+    if line and METADATA_RECORD.match(text, line):
+        return line
     since = cut - min(cut // 8, 400)
     for ends in _BREAKS:
         # One further, to see the space after a sentence that ends at the cut.
@@ -20943,7 +20973,7 @@ def _render_page(
     kind, url, body = page
     if kind == "text":
         return _truncate_page_text(body, max_chars, start)
-    from ._html_to_md import SiteLinks, footer_contact, html_to_markdown
+    from ._html_to_md import SiteLinks, business_details, footer_contact, html_to_markdown
 
     if kind == "readme":
         readme_body = body
@@ -20965,6 +20995,9 @@ def _render_page(
         if summary:
             return _truncate_page_text(summary, max_chars, start)
     footer = footer_contact(body, url) if text.strip() else ""
+    details = business_details(body)
+    if details and not text.strip():
+        return _truncate_page_text(details.strip(), max_chars, start)
 
     def fits(shown: str) -> bool:
         return (
@@ -20975,10 +21008,13 @@ def _render_page(
         )
 
     # a page that fits keeps same-site links so the model can follow them.
-    if not fits(text):
+    rest = footer + details if details else ""
+    if not fits(text + rest):
         text = site_links.strip(text)
-        if not footer or not fits(text):
-            return _truncate_page_text(text + footer, max_chars, start)
+        if not fits(text + rest):
+            return _truncate_page_text(text + footer + details, max_chars, start)
+    if rest:
+        return text + rest
     if footer:
         room = max(0, _dense_char_limit(text + footer, max_chars) - len(text))
         if room < len(footer):
@@ -27242,6 +27278,13 @@ _MAX_HISTORY_DIRS = 20000
 
 def _user_path_parts(parts: "list[str]", root: "str | None" = None) -> "list[str]":
     """Pass root so links and wrong-case names are not discounted."""
+    if (
+        parts
+        and parts[0].startswith("workspace-")
+        and re.fullmatch(r"workspace-[0-9a-f]{12}", parts[0])
+    ):
+        if root is None or re.fullmatch(r"unsloth-thread-[0-9a-f]{12}", os.path.basename(root)):
+            parts = parts[1:]
     if not parts or parts[0] != _SANDBOX_TEMP_DIRNAME:
         return parts
     if root is not None and not _is_sandbox_temp_dir(

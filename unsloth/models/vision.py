@@ -2,6 +2,7 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 from .._lora_init_seed import seed_default_lora_init
+from .._frame_block import in_one_block
 from .._no_network import loads_without_network
 import torch
 from transformers import (
@@ -203,6 +204,12 @@ from ._cache_kwarg import get_cache_kwarg
 from ..utils.per_layer_config import kv_heads_and_head_dim
 from .nf4_embedding import quantize_frozen_embeddings_nf4, is_nf4_embedding
 from ._lora_scale_warning import warn_low_rank_lora_alpha
+from ._same_lora_call import (
+    lora_call_signature,
+    remember_lora_call,
+    remember_renamed_lora,
+    same_lora_call,
+)
 from ._utils import (
     __version__,
     importlib_version,
@@ -3507,6 +3514,56 @@ def _from_pretrained_left_padded(loader, name, **kwargs):
         return loader.from_pretrained(name, **kwargs)
 
 
+def _keep_whisper_added_ids(processor, name, **hub_kwargs):
+    """CrisperWhisper's vocab.json has gaps, and tokenizers then numbers the added tokens (language, task, timestamps,
+    [UM]) from len(vocab), onto the ids of other words. Give them the ids of tokenizer_config.json."""
+    tokenizer = getattr(processor, "tokenizer", processor)
+    backend = getattr(tokenizer, "_tokenizer", None)
+    if type(tokenizer).__name__ not in ("WhisperTokenizer", "WhisperTokenizerFast") or not hasattr(
+        backend, "get_vocab"
+    ):
+        return
+    import json
+    from transformers.utils import cached_file
+
+    # from_pretrained has just cached the file: no request.
+    path = cached_file(
+        name,
+        "tokenizer_config.json",
+        local_files_only = True,
+        _raise_exceptions_for_missing_entries = False,
+        **hub_kwargs,
+    )
+    if path is None:
+        return
+    with open(path, encoding = "utf-8") as file:
+        listed = json.load(file).get("added_tokens_decoder") or {}
+    ids = {token["content"]: int(i) for i, token in listed.items()}
+    moved = {token: i for token, i in ids.items() if backend.token_to_id(token) != i}
+    if not moved:
+        return
+    words = backend.get_vocab(with_added_tokens = False)
+    if not words or max(words.values()) < len(words):
+        return
+    # The file also gives five added tokens the id of a word: that word moves into a gap, so both can be read back.
+    used, taken = set(words.values()) | set(ids.values()), set(moved.values())
+    gaps = [i for i in range(max(used)) if i not in used]
+    clashes = [word for word in words if words[word] in taken and word not in moved]
+    if len(clashes) > len(gaps):
+        return
+    for word in sorted(clashes, key = words.get):
+        words[word] = gaps.pop(0)
+    # Without gaps, a token that is added later (padding) gets a free id too.
+    words.update({f"[unused{i}]": i for i in gaps})
+    state = json.loads(backend.to_str())
+    state["model"]["vocab"] = {**words, **moved}  # an added token that is in the vocab keeps its id
+    for token in state["added_tokens"]:
+        token["id"] = moved.get(token["content"], token["id"])
+    state["added_tokens"].sort(key = lambda token: token["id"])
+    tokenizer._tokenizer = type(backend).from_str(json.dumps(state))
+    tokenizer.set_prefix_tokens()
+
+
 def _apply_whisper_prefix(processor):
     """Re-apply the language and task transformers 4.57 drops; English-only models (eos 50256) get neither."""
     from transformers import WhisperTokenizer, WhisperTokenizerFast
@@ -6217,6 +6274,17 @@ class FastBaseModel:
                     "Unsloth: QLoRA and full finetuning all not selected. Switching to 16bit LoRA."
                 )
 
+        if full_finetuning and getattr(auto_config, "model_type", None) == "nemochonk":
+            from .nemochonk.convert import refuse_full_finetuning
+            refuse_full_finetuning(
+                model_name,
+                auto_config,
+                token = token,
+                revision = kwargs.get("revision"),
+                cache_dir = kwargs.get("cache_dir"),
+                local_files_only = local_files_only,
+            )
+
         bfloat16_mixed_precision = False
         if full_finetuning:
             os.environ["UNSLOTH_ENABLE_FULL_FINETUNING"] = "1"
@@ -6909,8 +6977,6 @@ class FastBaseModel:
                         local_files_only = lfo,
                         revision = _tok_rev,
                     )
-                    if whisper_language or whisper_task:
-                        _apply_whisper_prefix(_tok)
                 except Exception as _e:
                     # Without this a misspelled language returns a text tokenizer with no feature extractor.
                     if str(_e).startswith(("Unsupported language:", "Unsupported task:")):
@@ -6959,6 +7025,17 @@ class FastBaseModel:
                         )
                     except Exception:
                         _tok = None
+
+            if _tok is not None:
+                if _whisper:
+                    _keep_whisper_added_ids(
+                        _tok,
+                        tokenizer_name,
+                        cache_dir = kwargs.get("cache_dir"),
+                        revision = _tok_rev,
+                    )
+                if whisper_language or whisper_task:
+                    _apply_whisper_prefix(_tok)
 
             # A VLM processor can silently degrade to a text-only tokenizer without image_processor (#4085).
             _processor_is_degraded = (
@@ -7281,10 +7358,12 @@ class FastBaseModel:
                 model._old_generate = model.generate
                 unsloth_base_fast_generate.__doc__ = model._old_generate.__doc__
                 model.generate = types.MethodType(
-                    keep_processor_padding_side(
-                        _generate_restoring_training_mode(
-                            with_generation_blas(
-                                generate_with_decode_promote(unsloth_base_fast_generate)
+                    in_one_block(
+                        keep_processor_padding_side(
+                            _generate_restoring_training_mode(
+                                with_generation_blas(
+                                    generate_with_decode_promote(unsloth_base_fast_generate)
+                                )
                             )
                         )
                     ),
@@ -7439,6 +7518,21 @@ class FastBaseModel:
         checkpoint_skip_layers = 0,
         **kwargs,
     ):
+        _call = dict(locals())
+        # A call without a random_state arrives here with a new one each time.
+        del _call["model"], _call["random_state"]
+        from ._utils import LORA_CALL
+
+        _call["lora_dtype"] = (LORA_CALL.get() or {}).get("dtype")
+        _call = lora_call_signature(_call)
+        if same_lora_call(model, _call):
+            # A notebook cell that runs again, as FastLanguageModel accepts it for Llama and Qwen3.
+            logger.warning("Unsloth: Already have LoRA adapters! We shall skip this step.")
+            if random_state is not None:
+                transformers_set_seed(random_state)
+            # for_inference() in between turned both off.
+            FastBaseModel.for_training(model, use_gradient_checkpointing)
+            return model
         refuse_training_all_cpu_load(model)
         offload_layers = legacy_offload_layers(kwargs, offload_layers)
         prefetch_depth = prefetch_depth_arg(kwargs)
@@ -7541,7 +7635,10 @@ class FastBaseModel:
             raise TypeError(f"Unsloth: Rank of {str(r)} must be larger than 0.")
 
         if isinstance(model, PeftModel):
-            raise RuntimeError("Unsloth: You already added LoRA adapters to your model!")
+            raise RuntimeError(
+                "Unsloth: You already added LoRA adapters to your model! Train it as it is, without "
+                "`get_peft_model`. For a LoRA with other settings, load the base model again."
+            )
         if task_type == TaskType.CAUSAL_LM and _is_seq2seq_lm_config(
             getattr(model, "config", None)
         ):
@@ -7629,6 +7726,7 @@ class FastBaseModel:
             skip = _vllm_unmovable_embedding_modules(model, target_modules),
         )
         _raise_if_no_lora_targets_left(target_modules, _moved, target_parameters)
+        _tie = None
         # add_new_tokens rows stay frozen at their mean init otherwise, and on a padded vocab PEFT saves neither matrix, so reload drops them (#1343). Matches FastLanguageModel; skipped under vLLM, which cannot train them; trainable_token_indices trains only the rows it names instead.
         if (
             getattr(model, "_need_to_train_embeddings", False)
@@ -7644,24 +7742,10 @@ class FastBaseModel:
             and finetune_language_layers
             and getattr(model, "vllm_engine", None) is None
         ):
-            if modules_to_save is None:
-                modules_to_save = []
-            elif isinstance(modules_to_save, str):
-                modules_to_save = [modules_to_save]
-            else:
-                modules_to_save = list(modules_to_save)
-            _missing = [
-                m
-                for m in ("embed_tokens", "lm_head")
-                if m not in _embedding_leaves(modules_to_save)
-            ]
-            if _missing:
-                print(
-                    "Unsloth: You added new tokens but did not specify if you wanted to "
-                    "train the lm_head and embed_tokens.\nWe must turn it on for you."
-                )
-                modules_to_save.extend(_missing)
-        ensure_weight_tying = _effective_weight_tying(
+            modules_to_save, _tie = _modules_for_new_tokens(
+                model, modules_to_save, ensure_weight_tying
+            )
+        ensure_weight_tying = (_tie and ensure_weight_tying is None) or _effective_weight_tying(
             model,
             modules_to_save,
             ensure_weight_tying,
@@ -7682,7 +7766,11 @@ class FastBaseModel:
         refuse_training_host_tables(
             model, modules_to_save, target_modules, kwargs.get("trainable_token_indices")
         )
-        if any(str(m).split(".")[-1] == "embed_tokens" for m in (modules_to_save or ())):
+        _embedding_name = _own_embedding_names(model)[0] or "embed_tokens"
+        if any(
+            str(m).split(".")[-1] == "embed_tokens" or f".{_embedding_name}".endswith(f".{m}")
+            for m in (modules_to_save or ())
+        ):
             if restore_input_embedding(model):
                 print("Unsloth: Moved the offloaded input embedding back to the GPU to train it.")
 
@@ -8029,7 +8117,7 @@ class FastBaseModel:
             _LoraModel._create_and_replace = _patched_car
 
         from .lora_init import fast_lora_init, record_fast_pissa
-        from ._utils import LORA_CALL, block_swap_shaped
+        from ._utils import block_swap_shaped
         from .loader_utils import _patch_peft_for_native_fp8
         from ._accelerate_onload import adapters_on_execution_device
         from ..optimizers.bf16_stochastic_rounding import resolve_lora_dtype
@@ -8137,6 +8225,7 @@ class FastBaseModel:
         model = _exclude_rope_inv_freq_from_ddp(model)
         # Not at load: the frozen set matches across ranks only after PEFT; custom loops skip Trainer.
         _ignore_block_swap_params_for_ddp(model)
+        remember_lora_call(model, _call)
         return model
 
     @staticmethod
@@ -8214,9 +8303,13 @@ class FastBaseModel:
             float32_mixed_precision = float32_mixed_precision,
             patch_modules_to_save = True,
         )
-        from .llama import _unfreeze_modules_to_save
+        from .llama import _match_promoted_copies, _unfreeze_modules_to_save
 
         _unfreeze_modules_to_save(model)
+        _embedding_name, _, _has_lm_head = _own_embedding_names(model)
+        if _embedding_name is not None and not _has_lm_head:
+            _match_promoted_copies(model, with_head = True)
+            _keep_embedding_output_dtype(model)
         freeze_peft_variant_weights(model)
         if full_finetuning:
             # prepare_model_for_training re-enabled every parameter, a kept wrapper's siblings too.
@@ -8531,7 +8624,7 @@ try:
         wrap_loader_for_grouped_moe(FastBaseModel.from_pretrained)
     )
     FastBaseModel.get_peft_model = staticmethod(
-        wrap_loader_for_grouped_moe(FastBaseModel.get_peft_model)
+        remember_renamed_lora(wrap_loader_for_grouped_moe(FastBaseModel.get_peft_model))
     )
 except Exception:
     pass
